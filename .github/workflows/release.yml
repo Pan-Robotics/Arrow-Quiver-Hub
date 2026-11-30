@@ -1,8 +1,13 @@
 name: Release
 
-# Build a distributable Quiver Hub package and publish it as a GitHub Release.
-# Trigger by pushing a version tag, e.g.:
+# Build Quiver Hub release packages for Linux and Windows desktops and publish
+# both on one GitHub Release. Trigger by pushing a version tag, e.g.:
 #   git tag v1.0.0 && git push origin v1.0.0
+#
+# Each platform is built, tested, packaged and smoke-tested (extract →
+# pnpm install --prod → launch → probe → stop) on its own runner, so the
+# Windows package is proven on Windows and the Linux package on Linux.
+# Nothing is published unless both pass.
 
 on:
   push:
@@ -13,8 +18,19 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  package:
+    name: package (${{ matrix.platform }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+            asset: release/*-linux.tar.gz
+          - platform: windows
+            os: windows-latest
+            asset: release/*-windows.zip
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -29,12 +45,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck + tests
+      - name: Typecheck
+        run: pnpm check
+
+      - name: Tests (Linux)
+        if: matrix.platform == 'linux'
         # The five companion-installer suites run real installers under sudo and
         # target the Pi's ARM64 / Python 3.13 / systemd 257 environment; they are
         # exercised on the companion target, not on the x86 release runner.
         run: |
-          pnpm check
           pnpm exec vitest run \
             --exclude "server/companion-camera-install.test.ts" \
             --exclude "server/companion-installers.test.ts" \
@@ -42,15 +61,54 @@ jobs:
             --exclude "server/companion-systemd-repair.test.ts" \
             --exclude "server/companion-telemetry-install.test.ts"
 
+      - name: Tests (Windows)
+        if: matrix.platform == 'windows'
+        # vitest.config.ts skips the Pi-side companion-* suites on Windows (they
+        # need a Linux userland and run in the Linux job); everything else runs.
+        run: pnpm test
+
       - name: Build release package
-        run: pnpm package
+        run: pnpm run package:${{ matrix.platform }}
+
+      - name: Smoke-test the package as a user installs it
+        run: node scripts/smoke-release.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiver-hub-${{ matrix.platform }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          ls -l dist-release
+          cat > notes.md <<'EOF'
+          ## Downloads
+
+          | Desktop | File | Install |
+          |---|---|---|
+          | **Windows 10/11** (x64) | `quiver-hub-<version>-windows.zip` | Extract, then in PowerShell: `pnpm install --prod` and `pnpm app:install` (Start Menu + Desktop shortcuts). See `INSTALL.md` inside. |
+          | **Linux** (x64) | `quiver-hub-<version>-linux.tar.gz` | `tar xzf …`, then `pnpm install --prod` and `pnpm app:install` (app-launcher entry). See `INSTALL.md` inside. |
+
+          Both need Node.js 22+ and pnpm. The drone's Raspberry Pi is installed from the running Hub
+          (Drone Configuration → "Install on the companion computer") whichever desktop the Hub runs on.
+
+          EOF
           # Target the exact tagged commit (e.g. on dev), never the default branch.
-          gh release create "${GITHUB_REF_NAME}" release/*.tar.gz \
+          gh release create "${GITHUB_REF_NAME}" dist-release/* \
             --target "${GITHUB_SHA}" \
             --title "Quiver Hub ${GITHUB_REF_NAME}" \
+            --notes-file notes.md \
             --generate-notes

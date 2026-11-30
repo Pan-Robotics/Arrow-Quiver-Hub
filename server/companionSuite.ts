@@ -56,6 +56,24 @@ export function companionSuiteDir(): string | null {
   return null;
 }
 
+/** Text formats the Pi executes or parses: always delivered with LF line endings. */
+const LF_ONLY_EXTENSIONS = new Set([".sh", ".py", ".lua", ".service", ".example", ".txt", ".md", ".json", ".conf", ".yaml", ".yml", ".param"]);
+
+/**
+ * Read a suite file as it must reach the Pi. The repo's .gitattributes keeps
+ * these LF, but a Hub run from a Windows copy that bypassed git (zip download,
+ * an editor that rewrote endings, core.autocrlf without .gitattributes) would
+ * otherwise serve CRLF, and bash, Python shebangs and systemd units all break
+ * on '\r'. Normalising here, for both the manifest hash and the served bytes,
+ * keeps the two consistent and the Pi safe regardless of how the Hub was installed.
+ */
+export function readSuitePayload(file: string): Buffer {
+  const raw = readFileSync(file);
+  const ext = path.extname(file).toLowerCase();
+  if (!LF_ONLY_EXTENSIONS.has(ext) || !raw.includes(0x0d)) return raw;
+  return Buffer.from(raw.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+}
+
 function isServable(relative: string): boolean {
   const parts = relative.split("/");
   if (parts.some(p => p === "" || p === "." || p === ".." || p === "__pycache__")) return false;
@@ -112,7 +130,7 @@ export function buildSuiteManifest(dir: string): SuiteManifest {
         continue;
       }
       if (!entry.isFile() || !isServable(relative)) continue;
-      const payload = readFileSync(path.join(current, entry.name));
+      const payload = readSuitePayload(path.join(current, entry.name));
       files[relative] = { sha256: createHash("sha256").update(payload).digest("hex"), size: payload.length };
     }
   };
@@ -145,7 +163,7 @@ export function registerCompanionSuiteRoutes(app: Express) {
     }
     res.setHeader("Content-Type", CONTENT_TYPES[".sh"]);
     res.setHeader("Cache-Control", "no-store");
-    res.send(readFileSync(file));
+    res.send(readSuitePayload(file));
   });
 
   app.get("/companion/manifest.json", (_req: Request, res: Response) => {
@@ -169,6 +187,6 @@ export function registerCompanionSuiteRoutes(app: Express) {
     const ext = path.extname(file).toLowerCase();
     res.setHeader("Content-Type", CONTENT_TYPES[ext] ?? "application/octet-stream");
     res.setHeader("Cache-Control", "no-store");
-    res.send(readFileSync(file));
+    res.send(readSuitePayload(file));
   });
 }

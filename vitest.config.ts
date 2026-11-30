@@ -14,5 +14,13 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["server/**/*.test.ts", "server/**/*.spec.ts"],
+    // The companion-* suites exercise the Raspberry Pi side (bash installers,
+    // systemd units, the Pi's Python services) and need a Linux userland; they
+    // run on Linux (and in the Linux release job) whatever OS the Hub runs on.
+    // On a Windows Hub machine, `pnpm test` covers the Hub itself.
+    exclude:
+      process.platform === "win32"
+        ? ["**/node_modules/**", "server/companion-*.test.ts"]
+        : ["**/node_modules/**"],
   },
 });

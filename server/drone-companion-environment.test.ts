@@ -9,6 +9,7 @@ import {
   defaultFcWebserverUrl,
   formatEnvironmentValue,
 } from "../client/src/lib/companionEnvironment";
+import { findPython, pythonEnv } from "./pythonRuntime";
 
 const options = { hubUrl: "https://hub.example", droneId: "survey_drone", apiKey: "test-drone-key" };
 function assignments(content: string) {
@@ -67,7 +68,9 @@ describe("Drone Configuration companion environment", () => {
       const key = 'literal $HOME # key "quoted" \\ path';
       writeFileSync(filename, buildCompanionEnvironment({ ...options, apiKey: key }));
       const script = `import sys,json; sys.path.insert(0,${JSON.stringify(resolve("companion_scripts"))}); import companion_config; v=companion_config.load_environment(); print(json.dumps({k:v[k] for k in ['HUB_URL','WEB_SERVER_URL','DRONE_ID','API_KEY','FC_WEBSERVER_URL','RTSP_URL']}))`;
-      const result = spawnSync("python3", ["-c", script], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", QUIVER_ENV_FILE: filename } });
+      const python = findPython();
+      if (!python) throw new Error("no Python 3 interpreter found (set QUIVER_PYTHON)");
+      const result = spawnSync(python.command, [...python.args, "-c", script], { encoding: "utf8", env: { ...pythonEnv(), QUIVER_ENV_FILE: filename } });
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toEqual({ HUB_URL: options.hubUrl, WEB_SERVER_URL: options.hubUrl, DRONE_ID: options.droneId, API_KEY: key, FC_WEBSERVER_URL: defaultFcWebserverUrl, RTSP_URL: "rtsp://192.168.144.25:8554/sub.264" });
     } finally {

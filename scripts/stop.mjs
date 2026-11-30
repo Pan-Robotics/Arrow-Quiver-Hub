@@ -3,30 +3,24 @@
  * Stop a running Quiver Hub for this project.
  *
  * Finds the Hub however it was started — the desktop launcher, `pnpm app`,
- * `pnpm start`, or `pnpm dev` — and on whatever port, then SIGTERMs it. Scoped to
- * THIS repo (by process working directory) so it never touches unrelated Node
- * processes. Safe to run when nothing is running.
+ * `pnpm start`, or `pnpm dev` — and on whatever port, then stops it. Scoped to
+ * THIS repo (by process working directory on Linux/macOS, by command line on
+ * Windows) so it never touches unrelated Node processes. Safe to run when
+ * nothing is running.
  *
- * Wired to the "Quiver Hub (Stop)" desktop entry and `pnpm app:stop`.
+ * Wired to the "Quiver Hub (Stop)" desktop entry / "Stop Quiver Hub" shortcut
+ * and `pnpm app:stop`.
  */
 
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
+import { isWindows, killTree, listeningPids, notify, windowsRepoServerPids } from "./platform.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = String(process.env.QUIVER_PORT || process.env.PORT || "3000");
 const pidFile = path.join(repoRoot, "data", "hub.pid");
-
-function notify(body) {
-  if (process.platform !== "linux") return;
-  try {
-    spawnSync("notify-send", ["-a", "Quiver Hub", "Quiver Hub", body], { stdio: "ignore" });
-  } catch {
-    /* notify-send not installed */
-  }
-}
 
 function sh(cmd) {
   const res = spawnSync("bash", ["-lc", cmd], { encoding: "utf8" });
@@ -36,7 +30,7 @@ function sh(cmd) {
     .filter(Boolean);
 }
 
-/** Does this pid belong to a process running out of this repo? */
+/** Does this pid belong to a process running out of this repo? (Linux/macOS) */
 function cwdIsRepo(pid) {
   try {
     return fs.readlinkSync(`/proc/${pid}/cwd`) === repoRoot; // Linux
@@ -62,7 +56,10 @@ try {
   /* ignore */
 }
 
-if (process.platform !== "win32") {
+if (isWindows) {
+  // 2) node processes whose command line runs this repo's server.
+  for (const pid of windowsRepoServerPids(repoRoot)) targets.add(pid);
+} else {
   // 2) Any Node/tsx process running THIS repo's server entry — covers prod
   //    (dist/index.js) and dev (tsx … server/_core/index.ts), on any port,
   //    however it was started. Scope to this repo via the process cwd. The
@@ -71,26 +68,20 @@ if (process.platform !== "win32") {
     const pid = Number(p);
     if (pid && pid !== process.pid && cwdIsRepo(pid)) targets.add(pid);
   }
+}
 
-  // 3) Belt-and-braces: whatever is bound to the configured port.
-  for (const p of sh(
-    `lsof -ti tcp:${PORT} 2>/dev/null || ss -ltnp 2>/dev/null | grep ":${PORT} " | grep -oP 'pid=\\K[0-9]+'`
-  )) {
-    const pid = Number(p);
-    if (pid && pid !== process.pid) targets.add(pid);
-  }
+// 3) Belt-and-braces: whatever is bound to the configured port.
+for (const pid of listeningPids(PORT)) {
+  if (pid && pid !== process.pid) targets.add(pid);
 }
 
 let stopped = 0;
 for (const pid of targets) {
-  try {
-    process.kill(pid, "SIGTERM");
-    console.log(`[stop] SIGTERM ${pid}`);
+  if (killTree(pid)) {
+    console.log(`[stop] stopped ${pid}`);
     stopped++;
-  } catch {
-    /* already gone */
   }
 }
 
 console.log(stopped ? `[stop] Quiver Hub stopped (${stopped} process${stopped > 1 ? "es" : ""}).` : "[stop] nothing to stop.");
-notify(stopped ? "Stopped." : "Was not running.");
+notify("Quiver Hub", stopped ? "Stopped." : "Was not running.", { windows: true, seconds: 4 });

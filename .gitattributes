@@ -1,0 +1,27 @@
+# Line endings are LF everywhere, on every platform, regardless of a
+# developer's core.autocrlf. This is load-bearing, not cosmetic: the Hub serves
+# companion_scripts/ to the Raspberry Pi byte-for-byte (install.sh, manifest
+# hashes), and a CRLF shell script, Python shebang or systemd unit fails on the
+# Pi. A Windows checkout with autocrlf=true would otherwise rewrite them all.
+* text=auto eol=lf
+
+# Windows-only launchers: cmd.exe needs CRLF for reliable label/goto parsing.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary assets (explicit, so text=auto never guesses wrong).
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.abin binary
+*.apj binary
+*.bin binary
+*.BIN binary
+*.zip binary
+*.gz binary

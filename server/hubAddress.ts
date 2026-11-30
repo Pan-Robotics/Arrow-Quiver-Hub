@@ -33,15 +33,40 @@ export interface TailnetIdentity {
 const CACHE_MS = 30_000;
 let cached: { at: number; port: string; identity: TailnetIdentity } | null = null;
 
-function runTailscale(args: string[]): string | null {
-  try {
-    // Short timeout: this can sit in a request path (job creation). A hung CLI
-    // must degrade to "no tailnet identity", not stall the Hub.
-    const res = spawnSync("tailscale", args, { encoding: "utf8", timeout: 2_000 });
-    return res.status === 0 ? res.stdout : null;
-  } catch {
-    return null;
+/**
+ * The tailscale CLI: on PATH on Linux; on Windows the installer normally adds
+ * it to PATH too, but a Hub started from a shortcut can have a stale PATH, so
+ * fall back to the default install location. TAILSCALE_CLI overrides.
+ */
+function tailscaleBinaries(): string[] {
+  const out: string[] = [];
+  const override = process.env.TAILSCALE_CLI?.trim();
+  if (override) out.push(override);
+  out.push("tailscale");
+  if (process.platform === "win32") {
+    for (const base of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
+      if (base) out.push(`${base}\\Tailscale\\tailscale.exe`);
+    }
+  } else if (process.platform === "darwin") {
+    out.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
   }
+  return out;
+}
+
+function runTailscale(args: string[]): string | null {
+  for (const bin of tailscaleBinaries()) {
+    try {
+      // Short timeout: this can sit in a request path (job creation). A hung CLI
+      // must degrade to "no tailnet identity", not stall the Hub. windowsHide:
+      // the launcher runs the Hub without a console; don't flash one per call.
+      const res = spawnSync(bin, args, { encoding: "utf8", timeout: 2_000, windowsHide: true });
+      if (res.error && (res.error as NodeJS.ErrnoException).code === "ENOENT") continue; // try next location
+      return res.status === 0 ? res.stdout : null;
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 /** Parse `tailscale serve status --json` for an HTTPS mapping onto our port. */
@@ -92,7 +117,9 @@ export function lanAddresses(): string[] {
     for (const a of addrs ?? []) {
       if (a.family !== "IPv4" || a.internal) continue;
       if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address)) continue; // tailscale0
-      if (/^docker|^br-|^veth|^virbr/.test(name)) continue;
+      // Container/VM bridges: Linux (docker, br-, veth, virbr) and Windows
+      // (Hyper-V/WSL "vEthernet (...)", VirtualBox/VMware host-only adapters).
+      if (/^docker|^br-|^veth|^virbr|^vEthernet|VirtualBox|VMware/i.test(name)) continue;
       out.push(a.address);
     }
   }
@@ -124,6 +151,12 @@ function isLoopbackHost(host: string): boolean {
   return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "0.0.0.0";
 }
 
+function isUnspecifiedHost(host: string): boolean {
+  const bracketed = host.match(/^\[([^\]]*)\]/);
+  const h = bracketed ? bracketed[1] : host.split(":")[0];
+  return h === "0.0.0.0" || h === "::" || h === "";
+}
+
 /**
  * Base URL for a drone-facing absolute URL. Explicit configuration wins; a
  * browser request from the operator's own machine (localhost) is useless to a
@@ -139,6 +172,7 @@ export function droneFacingBaseUrl(req?: { protocol?: string; get?: (header: str
   if (id.serveUrl) return id.serveUrl;
   if (id.dnsName) return `http://${id.dnsName}:${port}`;
   if (id.ipv4) return `http://${id.ipv4}:${port}`;
-  if (host) return `${req?.protocol || "http"}://${host}`;
+  // 0.0.0.0 / :: is a bind address, never a reachable one: don't echo it back.
+  if (host && !isUnspecifiedHost(host)) return `${req?.protocol || "http"}://${host}`;
   return `http://localhost:${port}`;
 }

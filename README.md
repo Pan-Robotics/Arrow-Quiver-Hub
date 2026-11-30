@@ -377,11 +377,14 @@ Fifteen tables organized across five domains.
 
 ### Prerequisites
 
+- Linux or Windows 10/11 desktop (macOS works for `pnpm dev` / `pnpm app`, without a desktop launcher)
 - Node.js 22+
 - pnpm (`corepack enable` is enough; the exact version is pinned in `package.json`)
-- Python 3 on the PATH (only for custom-app parsers, which run in a Python subprocess)
+- Python 3 (only for custom-app parsers, which run in a Python subprocess). Linux: `python3`; Windows: the python.org installer (`py` launcher) or `python` on PATH. `QUIVER_PYTHON=<path>` picks a specific interpreter.
 
 No database server, object store or cloud account is needed. On first boot the Hub creates `./data/quiver.db` (SQLite) and `./data/storage/` and applies all migrations itself.
+
+The repository's `.gitattributes` pins LF line endings: `companion_scripts/` is served to the Raspberry Pi byte-for-byte and a CRLF checkout (Windows `core.autocrlf`) would break it there. The Hub also normalises those files to LF when serving them.
 
 ### Run locally (development)
 
@@ -395,20 +398,28 @@ pnpm dev          # http://localhost:3000, hot reload
 ```bash
 pnpm install
 pnpm build        # client → dist/public, server → dist/index.js
-pnpm start        # NODE_ENV=production node dist/index.js
+pnpm start        # node dist/index.js (NODE_ENV defaults to production)
 ```
 
 The server listens on **all interfaces** (`0.0.0.0:3000`) so companion computers on the drone subnet, the LAN or a tailnet can reach it. If the port is busy it moves to the next free one and says so in the log.
 
 ### Run as a desktop app (one click)
 
-To launch the Hub like a desktop application — one click boots the local server and opens it in your browser — install the desktop launcher (Linux / freedesktop):
+To launch the Hub like a desktop application — one click boots the local server and opens it in your browser — install the desktop launcher:
 
 ```bash
-pnpm app:install     # builds once, then adds "Quiver Hub" (+ a Stop entry) to your app launcher
+pnpm app:install     # builds once, then adds the launchers below
 ```
 
-Open your app launcher, type **Quiver Hub**, click it: the server starts detached in production mode and your browser opens to it. Clicking it again while it runs just re-opens the browser. Equivalent commands on any platform (macOS/Windows have no `.desktop`):
+| | Linux (freedesktop) | Windows 10/11 |
+|---|---|---|
+| Start | **Quiver Hub** in the app launcher | **Quiver Hub** in the Start Menu and on the Desktop |
+| Stop | **Quiver Hub (Stop)**, or right-click → Stop Quiver Hub | Start Menu → Quiver Hub → **Stop Quiver Hub** |
+| Runs | `scripts/quiver-hub` | `QuiverHub.exe` (no window; falls back to `scripts\quiver-hub.cmd`) |
+
+On Windows, `pnpm app:install` first compiles **`QuiverHub.exe`** into the repository/release folder from [scripts/QuiverHubLauncher.cs](scripts/QuiverHubLauncher.cs), using the C# compiler built into Windows (.NET Framework 4.x) — nothing to install, and since it is built locally rather than downloaded, SmartScreen does not flag it. Double-click it, or `QuiverHub.exe stop` / `QuiverHub.exe start 3005`; its log is `data\launcher.log`. Rebuild it alone with `pnpm app:exe` (it is git-ignored).
+
+Click it: the server starts detached in production mode (on Windows, with no console window) and your browser opens to it. Clicking it again while it runs just re-opens the browser. Equivalent commands on any platform:
 
 ```bash
 pnpm app        # build-if-needed, start the server, open the browser
@@ -417,30 +428,48 @@ pnpm app:stop   # stop the running instance, however it was started and on any p
 
 How it behaves:
 
-- The icons run `scripts/quiver-hub`, which finds a **Node 22+** at click time (PATH, then nvm's default/newest, fnm, volta, system paths — an old distro `/usr/bin/node` is skipped), so upgrading Node with nvm does not break the icon. Re-run `pnpm app:install` only if you move the repository.
+- The launchers find a **Node 22+** at click time, so upgrading Node does not break the icon. Linux: PATH, then nvm's default/newest, fnm, volta, system paths (an old distro `/usr/bin/node` is skipped). Windows: PATH, nvm-windows, `%ProgramFiles%\nodejs`; a missing or old Node shows a message box. Re-run `pnpm app:install` only if you move the repository.
 - **Auto-rebuild:** a click rebuilds first whenever any source input (`server/`, `client/`, `shared/`, `drizzle/schema.ts`, …) is newer than `dist/index.js` — e.g. after `git pull`. If the Hub is already running on an older build you get a notification to Stop, then Start. `QUIVER_NO_BUILD=1` disables rebuilding.
-- **One checkout = one Hub.** A click never starts a second server over the same `./data`; if a Hub from this checkout is already running (on any port), the click just opens it. "Stop" stops the Hub of this checkout however it was started. The icon also has a right-click **Stop Quiver Hub** action.
-- Uses a Chromium/Chrome app window when one is installed, else `xdg-open`; port via `QUIVER_PORT` (default `3000`, bake it in with `QUIVER_PORT=<n> pnpm app:install`); `QUIVER_NO_BROWSER=1` starts headless; logs in `data/hub.log`, pid in `data/hub.pid`. Do not run it alongside `pnpm dev` on the same data directory.
+- **One checkout = one Hub.** A click never starts a second server over the same `./data`; if a Hub from this checkout is already running (on any port), the click just opens it. "Stop" stops the Hub of this checkout however it was started.
+- Uses a Chrome/Chromium (or Edge) app window when one is installed — on Windows, Edge always is — else the default browser; port via `QUIVER_PORT` (default `3000`, bake it in with `QUIVER_PORT=<n> pnpm app:install`, PowerShell: `$env:QUIVER_PORT=3005; pnpm app:install`); `QUIVER_NO_BROWSER=1` starts headless; logs in `data/hub.log`, pid in `data/hub.pid`. Do not run it alongside `pnpm dev` on the same data directory.
+- **Windows:** the first start may show a Windows Defender Firewall prompt for Node.js — allow it on Private networks so the drone's Pi can reach the Hub. `QUIVER_NO_DESKTOP_SHORTCUT=1 pnpm app:install` skips the Desktop shortcut. Notifications are message boxes and appear only for builds, failures and Stop.
 
 ### Download & install a packaged release
 
-Packaged releases are published on the repository's [Releases](../../releases) page, built and attached automatically when a `v*` tag is pushed ([.github/workflows/release.yml](.github/workflows/release.yml)):
+There is a separate package per desktop platform, both attached to the same release on the repository's [Releases](../../releases) page, built automatically when a `v*` tag is pushed ([.github/workflows/release.yml](.github/workflows/release.yml)):
+
+| Platform | Asset | Contains |
+|---|---|---|
+| Linux | `quiver-hub-<version>-linux.tar.gz` | `scripts/quiver-hub` launcher, freedesktop `app:install` |
+| Windows | `quiver-hub-<version>-windows.zip` | `QuiverHub.exe` launcher source (built by `app:install`) + `scripts\quiver-hub.cmd`, Start Menu/Desktop `app:install` |
+
+Linux:
 
 ```bash
-tar xzf quiver-hub-<version>.tar.gz && cd quiver-hub-<version>
-pnpm install --prod     # runtime deps only; compiles the native SQLite driver for this machine
-pnpm app:install        # Linux launcher — or `pnpm app` on any platform
+tar xzf quiver-hub-<version>-linux.tar.gz && cd quiver-hub-<version>-linux
+pnpm install --prod     # runtime deps only; fetches the native SQLite driver for this machine
+pnpm app:install        # app-launcher entry — or `pnpm app`
 ```
 
-A release is the prebuilt app (`dist/`), the DB migrations, the launcher scripts and `companion_scripts/` (the Hub serves the Pi installer from it), with a `release.json` recording the exact commit. Build one locally with `pnpm package` → `release/quiver-hub-<version>.tar.gz`. Prerequisites: Node.js 22+ and pnpm.
+Windows (PowerShell, after extracting the zip to a permanent folder such as `C:\QuiverHub`):
+
+```powershell
+cd C:\QuiverHub\quiver-hub-<version>-windows
+pnpm install --prod     # runtime deps only; fetches the native SQLite driver for Windows
+pnpm app:install        # builds QuiverHub.exe + Start Menu/Desktop shortcuts — or `pnpm app`
+```
+
+Each package is the prebuilt app (`dist/`), the DB migrations, that platform's launcher scripts and `companion_scripts/` (the Hub serves the Pi installer from it, always with LF line endings), with a platform-specific `INSTALL.md` and a `release.json` recording the platform and exact commit. Build locally with `pnpm package:linux` / `pnpm package:windows` (or `pnpm package` for this machine's platform) → `release/`; `node scripts/smoke-release.mjs` then installs the package for this platform into a temp folder, starts it, checks the UI and the Pi installer, and stops it — the release workflow runs the same check on a Linux and a Windows runner before publishing.
 
 ### Tests
 
 ```bash
 pnpm check              # TypeScript
-pnpm test               # 1,419 tests; the 37 companion-installer tests that need root are skipped-as-failed without passwordless sudo
-pnpm test:privileged    # all 1,456: runs vitest in an unprivileged user namespace with a passthrough sudo (Linux)
+pnpm test               # Linux: 1,422 tests; the 37 companion-installer tests that need root are skipped-as-failed without passwordless sudo
+pnpm test:privileged    # all 1,459: runs vitest in an unprivileged user namespace with a passthrough sudo (Linux)
 ```
+
+On Windows, `pnpm test` runs the Hub's suites (the `companion-*` suites exercise the Pi-side bash/systemd/Python installers, need a Linux userland, and are skipped there; they run in the Linux job).
 
 The installer suites drive the real `install_*.sh` scripts against stubbed `apt-get`/`pip`/`systemctl` and need uid 0; `test:privileged` provides that without touching the host. They assume a service account named `ubuntu` (Pi image / CI) — override with `QUIVER_TEST_SERVICE_USER`.
 

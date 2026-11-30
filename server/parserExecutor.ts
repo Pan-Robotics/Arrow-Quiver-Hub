@@ -1,7 +1,9 @@
-import { spawn, execSync } from 'child_process';
+import { spawn } from 'child_process';
 import { writeFile, unlink, mkdir } from 'fs/promises';
 import { join } from 'path';
+import { tmpdir } from 'os';
 import { randomBytes } from 'crypto';
+import { findPython, pythonCandidatesDescription, pythonEnv } from './pythonRuntime';
 
 /**
  * Result of parser execution
@@ -25,7 +27,7 @@ export async function executeParser(
   testData: any
 ): Promise<ParserExecutionResult> {
   const startTime = Date.now();
-  const tempDir = '/tmp/quiver_parsers';
+  const tempDir = join(tmpdir(), 'quiver_parsers');
   const sessionId = randomBytes(16).toString('hex');
   const parserPath = join(tempDir, `parser_${sessionId}.py`);
   const dataPath = join(tempDir, `data_${sessionId}.json`);
@@ -43,8 +45,9 @@ from typing import Any, Dict
 # User's parser code
 ${parserCode}
 
-# Load test data
-with open('${dataPath}', 'r') as f:
+# Load test data (JSON string literal = valid Python literal; keeps Windows
+# backslashes from being read as escape sequences such as \\t)
+with open(${JSON.stringify(dataPath)}, 'r', encoding='utf-8') as f:
     test_data = json.load(f)
 
 try:
@@ -118,42 +121,13 @@ except Exception as e:
   }
 }
 
-/**
- * Cached Python executable path
- */
-let cachedPythonPath: string | null = null;
-
-/**
- * Detect available Python executable
- * Tries python3.11, python3, python in order
- */
-function detectPythonPath(): string {
-  if (cachedPythonPath) {
-    return cachedPythonPath;
-  }
-
-  const candidates = [
-    'python3.11',
-    'python3',
-    'python'
-  ];
-
-  for (const candidate of candidates) {
-    try {
-      // Try to execute python --version to check if it exists
-      execSync(`${candidate} --version`, { stdio: 'pipe' });
-      cachedPythonPath = candidate;
-      console.log(`[ParserExecutor] Using Python: ${candidate}`);
-      return candidate;
-    } catch (e) {
-      // This candidate doesn't exist, try next
-      continue;
-    }
-  }
-
+/** Python 3 interpreter (see pythonRuntime.ts), or a clear error. */
+function detectPython(): { command: string; args: string[] } {
+  const python = findPython();
+  if (python) return python;
   throw new Error(
-    'No Python executable found. Tried: ' + candidates.join(', ') + '. ' +
-    'Please ensure Python 3 is installed on the server.'
+    'No Python executable found. Tried: ' + pythonCandidatesDescription() + '. ' +
+    'Please ensure Python 3 is installed on the server (or set QUIVER_PYTHON).'
   );
 }
 
@@ -167,9 +141,9 @@ function executePython(scriptPath: string, timeout: number): Promise<{
   error?: string;
 }> {
   return new Promise((resolve) => {
-    let pythonPath: string;
+    let pythonCmd: { command: string; args: string[] };
     try {
-      pythonPath = detectPythonPath();
+      pythonCmd = detectPython();
     } catch (error) {
       resolve({
         success: false,
@@ -180,16 +154,11 @@ function executePython(scriptPath: string, timeout: number): Promise<{
       return;
     }
 
-    const python = spawn(pythonPath, [scriptPath], {
+    const python = spawn(pythonCmd.command, [...pythonCmd.args, scriptPath], {
       timeout,
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        PYTHONUNBUFFERED: '1',
-        // Clear Python-related env vars to avoid conflicts
-        PYTHONPATH: undefined,
-        PYTHONHOME: undefined
-      }
+      windowsHide: true,
+      // Minimal env; PYTHONPATH/PYTHONHOME deliberately absent.
+      env: pythonEnv()
     });
 
     let stdout = '';

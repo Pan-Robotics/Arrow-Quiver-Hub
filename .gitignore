@@ -112,6 +112,9 @@ data/
 
 # Release tarballs (built by scripts/package-release.mjs)
 release/
+
+# Windows launcher, compiled locally by `pnpm app:install` / `pnpm app:exe`
+/QuiverHub.exe
 .project-config.json
 
 # Companion runtime artifacts (generated on the target computer)

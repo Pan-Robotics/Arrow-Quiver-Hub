@@ -34,6 +34,12 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
 }
 
 async function startServer() {
+  // `pnpm start` / the launcher run the built server; an unset NODE_ENV means
+  // production (set here rather than as `NODE_ENV=… node` in package.json,
+  // which is POSIX-shell syntax and fails under cmd.exe / PowerShell).
+  // Must precede express(), which snapshots NODE_ENV into app.get("env").
+  if (!process.env.NODE_ENV) process.env.NODE_ENV = "production";
+
   // Open the local SQLite database and apply migrations (creates the DB on first run)
   await migrateDb();
 

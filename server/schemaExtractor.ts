@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import * as fs from "fs/promises";
 import * as path from "path";
 import * as os from "os";
+import { findPython, pythonCandidatesDescription, pythonEnv } from "./pythonRuntime";
 
 export interface SchemaField {
   type: "number" | "string" | "boolean" | "array";
@@ -47,17 +48,24 @@ else:
 
     await fs.writeFile(scriptPath, extractorScript, "utf-8");
 
+    const python = findPython();
+    if (!python) {
+      await fs.unlink(scriptPath).catch(() => {});
+      return {
+        success: false,
+        error: `No Python 3 interpreter found (tried: ${pythonCandidatesDescription()}). Install Python 3 or set QUIVER_PYTHON.`,
+      };
+    }
+
     return new Promise((resolve) => {
       let stdout = "";
       let stderr = "";
 
-      const pythonProcess = spawn("/usr/bin/python3.11", [scriptPath], {
+      const pythonProcess = spawn(python.command, [...python.args, scriptPath], {
         timeout: 5000,
-        env: {
-          PATH: "/usr/bin:/bin",
-          PYTHONPATH: "",
-          PYTHONHOME: "",
-        },
+        windowsHide: true,
+        // Minimal env; PYTHONPATH/PYTHONHOME deliberately absent.
+        env: pythonEnv(),
       });
 
       pythonProcess.stdout.on("data", (data) => {
