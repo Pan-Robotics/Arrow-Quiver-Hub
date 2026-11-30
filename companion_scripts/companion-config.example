@@ -77,6 +77,9 @@ CAMERA_REGISTRATION=auto
 CAN_INTERFACE=can0
 # DroneCAN is active bus participation, not passive capture. Enable explicitly
 # after assigning an unused node ID and bench-testing CAN permissions.
+# Node IDs on Quiver: 111 = this forwarder (reserved), 110 = Tattu battery
+# bridge (20 Ah pack), 125 = Tattu BMS (30 Ah pack). 110 and 125 are refused.
+# The node advertises MODE_OPERATIONAL so the FC's DroneCAN prearm check passes.
 ENABLE_UAVCAN=false
 UAVCAN_NODE_ID=111
 UPDATE_RATE_HZ=10

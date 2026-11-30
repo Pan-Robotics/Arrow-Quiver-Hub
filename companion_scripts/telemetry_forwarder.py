@@ -22,7 +22,9 @@ Environment Variables:
     CAN_INTERFACE - CAN interface for UAVCAN (default: can0)
     UPDATE_RATE_HZ - Finite telemetry update rate from 0 to 100 Hz (default: 10)
     ENABLE_UAVCAN - Enable active UAVCAN node participation (default: false)
-    UAVCAN_NODE_ID - Unique operator-assigned UAVCAN node ID from 1 to 127 (default: 111)
+    UAVCAN_NODE_ID - Unique operator-assigned UAVCAN node ID from 1 to 127 (default: 111,
+                     reserved for this forwarder; 110 and 125 belong to the battery
+                     bridge/BMS and are refused)
 
 The HTTP queue is intentionally bounded and live-only: failed samples are dropped
 and reported rather than durably stored for replay.
@@ -159,6 +161,13 @@ def validate_update_rate(value):
     return rate
 
 
+# DroneCAN node IDs already taken on Quiver airframes. 111 is this forwarder's.
+RESERVED_UAVCAN_NODE_IDS = {
+    110: 'the Tattu battery bridge (20 Ah pack)',
+    125: 'the Tattu battery BMS (30 Ah pack)',
+}
+
+
 def validate_uavcan_node_id(value):
     """Return an operator-configured DroneCAN node ID in the valid unicast range."""
     if isinstance(value, bool):
@@ -170,7 +179,25 @@ def validate_uavcan_node_id(value):
     node_id = int(value_text)
     if not 1 <= node_id <= 127:
         raise ValueError('UAVCAN node ID must be an integer from 1 to 127')
+    if node_id in RESERVED_UAVCAN_NODE_IDS:
+        raise ValueError(
+            f'UAVCAN node ID {node_id} is used by {RESERVED_UAVCAN_NODE_IDS[node_id]}; '
+            'use 111 (reserved for this forwarder)'
+        )
     return node_id
+
+
+def uavcan_operational_mode():
+    """NodeStatus MODE_OPERATIONAL (0).
+
+    PyDroneCAN otherwise advertises MODE_INITIALIZATION forever, and ArduPilot's
+    DroneCAN DNA server treats any node that is not OPERATIONAL with health OK as
+    unhealthy: "PreArm: DroneCAN: Node 111 unhealthy!" blocks arming.
+    """
+    try:
+        return dronecan.uavcan.protocol.NodeStatus().MODE_OPERATIONAL
+    except Exception:
+        return 0
 
 
 def normalize_hub_url(value):
@@ -712,7 +739,10 @@ class TelemetryForwarder:
                 node = None
                 try:
                     driver = SocketCAN(self.can_interface)
-                    node = dronecan.node.Node(driver, node_id=self.uavcan_node_id)
+                    # Must advertise OPERATIONAL or the FC fails its DroneCAN prearm
+                    # check for this node (see uavcan_operational_mode).
+                    node = dronecan.node.Node(
+                        driver, node_id=self.uavcan_node_id, mode=uavcan_operational_mode())
 
                     node_info = dronecan.uavcan.protocol.GetNodeInfo.Response()
                     node_info.name = 'quiver_telemetry_bridge'

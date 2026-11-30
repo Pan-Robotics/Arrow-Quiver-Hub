@@ -133,13 +133,16 @@ class ClientSession:
     `import time
 
 NODE_IDS = []
+MODES = []
 CLOSE_CALLS = 0
 
 class Node:
-    def __init__(self, driver, node_id):
+    # Real PyDroneCAN defaults mode to MODE_INITIALIZATION (1).
+    def __init__(self, driver, node_id, mode=1):
         self.driver = driver
         self.node_id = node_id
         NODE_IDS.append(node_id)
+        MODES.append(mode)
     def add_handler(self, _message_type, _callback): pass
     def spin(self, timeout=0.1): time.sleep(min(timeout, 0.01))
     def close(self):
@@ -158,8 +161,13 @@ class Node:
 class _GetNodeInfo:
     Response = _Response
 
+class _NodeStatus:
+    MODE_OPERATIONAL = 0
+    MODE_INITIALIZATION = 1
+
 class _Protocol:
     GetNodeInfo = _GetNodeInfo
+    NodeStatus = _NodeStatus
 
 class _BatteryInfo: pass
 class _Power:
@@ -247,6 +255,12 @@ for value in ('0', '128', '3.5', 'node'):
         forwarder.validate_uavcan_node_id(value)
     except ValueError as error:
         node_errors.append(str(error))
+reserved_errors = []
+for value in ('110', '125'):
+    try:
+        forwarder.validate_uavcan_node_id(value)
+    except ValueError as error:
+        reserved_errors.append(str(error))
 instance = forwarder.TelemetryForwarder(
     web_server_url='https://hub.example/api/rest/telemetry/ingest',
     api_key='key', drone_id='drone', update_rate_hz='10',
@@ -254,6 +268,8 @@ instance = forwarder.TelemetryForwarder(
 print(json.dumps({
     'errors': errors,
     'node_errors': node_errors,
+    'reserved_errors': reserved_errors,
+    'default_node_id': forwarder.validate_uavcan_node_id('111'),
     'base_url': instance.web_server_url,
     'ingest_url': instance.ingest_url,
     'node_id': instance.uavcan_node_id,
@@ -268,6 +284,10 @@ print(json.dumps({
     expect(observed.errors.every((message: string) => message.includes("update rate"))).toBe(true);
     expect(observed.node_errors).toHaveLength(4);
     expect(observed.node_errors.every((message: string) => message.includes("1 to 127"))).toBe(true);
+    expect(observed.reserved_errors).toHaveLength(2);
+    expect(observed.reserved_errors[0]).toContain("battery bridge");
+    expect(observed.reserved_errors[1]).toContain("BMS");
+    expect(observed.default_node_id).toBe(111);
     expect(observed.base_url).toBe("https://hub.example");
     expect(observed.ingest_url).toBe("https://hub.example/api/rest/telemetry/ingest");
     expect(observed.node_id).toBe(23);
@@ -361,7 +381,7 @@ asyncio.run(exercise())
     expect(observed.close_calls).toBeGreaterThanOrEqual(2);
   });
 
-  it("uses the configured UAVCAN node ID and closes the active node and SocketCAN driver", () => {
+  it("uses the configured UAVCAN node ID in OPERATIONAL mode and closes the node and SocketCAN driver", () => {
     const stubs = createPythonStubs();
     const result = runPython(
       stubs,
@@ -383,6 +403,7 @@ thread.join(timeout=2)
 print(json.dumps({
     'alive': thread.is_alive(),
     'node_ids': dronecan.node.NODE_IDS,
+    'modes': dronecan.node.MODES,
     'node_closes': dronecan.node.CLOSE_CALLS,
     'driver_closes': socketcan.CLOSE_CALLS,
 }))
@@ -393,6 +414,9 @@ print(json.dumps({
     expect(parseLastJsonLine(result.stdout)).toEqual({
       alive: false,
       node_ids: [23],
+      // OPERATIONAL, not PyDroneCAN's INITIALIZATION default: the FC fails its
+      // DroneCAN prearm check for a node that never leaves INITIALIZATION.
+      modes: [0],
       node_closes: 1,
       driver_closes: 1,
     });
