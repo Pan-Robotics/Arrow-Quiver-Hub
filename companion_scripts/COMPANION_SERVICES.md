@@ -16,6 +16,7 @@ For first-time setup and the network reservation table, start with [README.md](R
 | go2rtc | `bin/go2rtc` | `go2rtc.service` | `install_camera_services.sh` | RTSP ingest and WebRTC signaling/media |
 | Tailscale Funnel | `tailscale` | `tailscale-funnel.service` | `install_camera_services.sh` | Public HTTPS signaling path for go2rtc (only with `CAMERA_REGISTRATION=funnel`) |
 | HubLink | `hublink_service.py` | `hublink.service` | `install_hublink.sh` | Pull-mode stream service: Hubs subscribe to this drone over the tailnet / drone subnet |
+| Mission Planner | `mission_planner.py` | `mission-planner.service` | `install_mission_planner.sh` | Executes the Hub's mission jobs (upload, arm, start, pause, RTL) on the FC |
 
 All units log to journald and are configured to restart after a failure. The template units are rendered by the installers: they visibly contain `INSTALL_DIR_PLACEHOLDER`, `SERVICE_USER_PLACEHOLDER`, `SERVICE_GROUP_PLACEHOLDER`, and `ENV_FILE_PLACEHOLDER` before rendering. Do not copy a template straight into `/etc/systemd/system`.
 
@@ -162,6 +163,42 @@ FIRMWARE_SERVER_PORT=8070
 ```
 
 For full firmware puller setup, including the FC-side parameters that must match the Pi configuration, see [OTA_Setup_Guide.md](OTA_Setup_Guide.md). The FC Lua script cannot read the companion's `.env`.
+
+## Mission Planner
+
+`mission_planner.py` executes the Hub Mission Planner's jobs through the legacy MAVSDK 3.17.4 API. Install it with `sudo bash install_mission_planner.sh`, or add `mission` to the bootstrap's `--services` list (it is not installed by default).
+
+```dotenv
+# Its own MAVLink link to the FC. Blank uses FC_CONNECTION.
+MISSION_FC_CONNECTION=tcp://192.168.144.51:5761
+MISSION_POLL_INTERVAL=1
+```
+
+**FC link.** A serial port can be held open by only one process. If logs-ota already uses `FC_CONNECTION`, give the mission service its own link: a second ArduPilot network port (`NET_Px_*`), a second TELEM port, or a UDP output from a MAVLink router. The installer warns when both services would share one link.
+
+**What each job does.**
+
+| Job | On the Pi |
+|---|---|
+| `upload_mission` | Bounds-checks the Hub-compiled items (allowed commands per store, coordinates, altitudes). Writes the mission, then the fence and rally stores if the plan has them; an empty fence or rally list leaves the FC's store untouched. Reads the mission back and reports success only if it matches. |
+| `arm_vehicle` | `action.arm()`; the FC's pre-arm checks still apply. |
+| `start_mission` | Refuses unless the vehicle is armed and the FC's mission equals the plan the operator is starting, then switches to AUTO. |
+| `pause_mission` | `mission_raw.pause_mission()`, falling back to `action.hold()`. |
+| `rtl` | Cancels an upload in progress, then `action.return_to_launch()`. |
+
+Pause and RTL are claimed and run as soon as they are seen, even during an upload. Other jobs run one at a time. Arm and Start expire on the Hub after 15 s and are never retried, so a stale command cannot fire later.
+
+**ArduCopter settings.**
+- `AUTO_OPTIONS` must include 2 (take off in AUTO without raising the throttle) for Hub-started missions.
+- Start within `DISARM_DELAY` seconds of arming.
+- Fences are enforced only when enabled (`FENCE_ENABLE` or an RC switch). The breach action is `FENCE_ACTION`.
+- Rally points are used on RTL according to the `RALLY_*` parameters.
+
+```bash
+sudo systemctl status mission-planner
+sudo journalctl -u mission-planner -f
+python3 "$INSTALL_DIR/mission_planner.py" --check    # offline config and dependency check
+```
 
 ## Operations
 

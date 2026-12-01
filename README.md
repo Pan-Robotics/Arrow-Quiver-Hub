@@ -169,9 +169,18 @@ Four-tab interface for remote flight controller management and companion compute
 
 Administration panel for managing drones and connectivity. Register drones, generate and manage API keys, run multi-endpoint connection tests with latency reporting, upload files for drone delivery, view job history, and generate ready-to-use Python relay configuration snippets.
 
-### Mission Planner (Planned)
+### Mission Planner
 
-Autonomous flight mission planning with waypoints. A Google Maps integration component is available in the codebase; the UI shows a placeholder.
+Plan, upload and fly ArduPilot waypoint missions from the Hub.
+
+- **Plan** on a street or satellite map: click to add waypoints (waypoint, spline, loiter, land), drag to move, set altitude, reference (above home or terrain), hold time and per-leg speed. Takeoff, mission speed and return-to-launch are added automatically, and every edit can be undone (Ctrl+Z / Ctrl+Y).
+- **Patterns**: survey lines over a drawn area (concave shapes and crosshatch included), perimeter, orbit and spiral, plus reusable templates.
+- **Fences and rally points**: inclusion/exclusion polygons and circles, and RTL rally points, written to the FC's own fence and rally stores.
+- **Checks** before upload: limits, crossing fence edges, waypoints inside an exclusion fence or outside every inclusion fence, and unreachable waypoints after a Land.
+- **Fly**: Upload, Arm, Start, Pause and RTL through the companion's `mission-planner` service. Status changes only when the drone confirms. Arm and Start run only if the FC holds exactly the plan on screen. Pause and RTL jump the queue, and RTL cancels any queued Arm or Start.
+- **Files**: import and export QGroundControl `.plan` (mission, fence and rally) and ArduPilot `.waypoints`.
+
+The plan is compiled to MAVLink once, in `shared/mission` (used by the browser, the server and the tests). The Pi only checks and writes the items. Pi setup: `install_mission_planner.sh`, or the bootstrap's `--services ...,mission`; see [companion_scripts/COMPANION_SERVICES.md](companion_scripts/COMPANION_SERVICES.md#mission-planner).
 
 ---
 
@@ -194,7 +203,7 @@ The **App Renderer** instantiates custom apps at runtime, connecting widgets to 
 
 ### Services Overview
 
-Five companion scripts run on the Raspberry Pi, each as a systemd service with automatic restart and journald logging:
+The companion scripts run on the Raspberry Pi, each as a systemd service with automatic restart and journald logging:
 
 | Service | Script | systemd Unit | Purpose |
 |---|---|---|---|
@@ -204,6 +213,7 @@ Five companion scripts run on the Raspberry Pi, each as a systemd service with a
 | SIYI Camera | `siyi_camera_controller.py` | `siyi-camera.service` | Gimbal control via SIYI UDP SDK |
 | Logs & OTA | `logs_ota_service.py` | `logs-ota.service` | FC log download, OTA flash, diagnostics, remote logs |
 | HubLink | `hublink_service.py` | `hublink.service` | Pull mode: Hubs subscribe to the drone over the tailnet; single-writer control lease |
+| Mission Planner | `mission_planner.py` | `mission-planner.service` | Executes mission jobs (upload, arm, start, pause, RTL) on the FC via MAVSDK |
 
 Each service has a corresponding install script (`install_*.sh`) that handles dependency installation, environment configuration, script deployment, and systemd service setup.
 
@@ -237,6 +247,9 @@ A polling-based job queue pushes tasks to the companion computer. Jobs follow a 
 | `scan_fc_logs` | List FC log files — reads from local cache (instant) or on-demand HTTP listing from FC `net_webserver.lua`, MAVFTP fallback | `logs_ota_service.py` |
 | `download_fc_log` | Download FC log — serves from local cache, or on-demand HTTP download from FC `net_webserver.lua`, MAVFTP fallback; uploads to Hub storage via multipart (preferred) or base64 | `logs_ota_service.py` |
 | `flash_firmware` | Flash firmware to FC via MAVFTP with stage monitoring | `logs_ota_service.py` |
+| `upload_mission` | Write the Hub-compiled mission, fence and rally items to the FC and confirm by reading the mission back | `mission_planner.py` |
+| `arm_vehicle` / `start_mission` | Arm; switch to AUTO only if the vehicle is armed and holds the expected plan. Expire after 15 s, never retried | `mission_planner.py` |
+| `pause_mission` / `rtl` | Hold / return to launch. Handed out before all other jobs; RTL cancels queued Arm, Start and Upload | `mission_planner.py` |
 
 ### Relay Configuration
 
@@ -526,7 +539,7 @@ It verifies the suite against a SHA-256 manifest served by the Hub, checks the A
 | App Management & Versioning | **Implemented** |
 | REST API (Pi integration) | **Implemented** |
 | Drone Job Queue (Hub → Pi) | **Implemented** |
-| Mission Planner | **Planned** |
+| Mission Planner (plan, fences, rally, patterns, QGC/WPL files, confirmed upload/arm/start/pause/RTL) | **Implemented** |
 | Single-command companion install (served by the Hub) | **Implemented** |
 | Tailscale pull data plane, control lease, capability manifest | **Implemented** |
 | Desktop launcher + packaged releases | **Implemented** |

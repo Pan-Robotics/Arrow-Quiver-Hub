@@ -23,7 +23,7 @@ install = Path(sys.argv[1])
 units = Path(sys.argv[2])
 if not install.is_absolute() or not install.is_dir():
     raise SystemExit('Choose an existing absolute companion installation directory.')
-names = ('quiver-hub-client.service','telemetry-forwarder.service','logs-ota.service','go2rtc.service','tailscale-funnel.service','camera-stream.service','siyi-camera.service')
+names = ('quiver-hub-client.service','telemetry-forwarder.service','logs-ota.service','mission-planner.service','go2rtc.service','tailscale-funnel.service','camera-stream.service','siyi-camera.service')
 
 def redact(text):
     # Never emit API keys/tokens if another tool includes an unexpected command.

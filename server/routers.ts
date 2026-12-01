@@ -39,6 +39,7 @@ import { broadcastPointCloud, broadcastTelemetry } from "./websocket";
 import type { PointCloudMessage, TelemetryMessage } from "./websocket";
 import { executeParser, validateParserCode } from "./parserExecutor";
 import { extractSchema } from "./schemaExtractor";
+import { missionsRouter } from "./missionsRouter";
 import { createCustomApp, getAllCustomApps, getCustomAppByAppId, installAppForUser, uninstallAppForUser, getUserInstalledApps, updateCustomApp, createAppVersion, getAppVersions, getAppVersion, rollbackAppToVersion, deleteCustomApp } from "./customAppDb";
 import { createDroneJob, getPendingJobsForDrone, acknowledgeJob, completeJob, getAllJobsForDrone, getJobById, createDroneFile, getDroneFile, getDroneFiles, deleteDroneFile } from "./droneJobsDb";
 import {
@@ -1097,6 +1098,9 @@ export const appRouter = router({
         };
       }),
   }),
+
+  // Mission Planner: plans, templates and flight actions (see server/missionsRouter.ts)
+  missions: missionsRouter,
 
   // Drone job management for two-way communication
   droneJobs: router({

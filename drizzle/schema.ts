@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /**
  * SQLite schema for the local Quiver Hub app.
@@ -411,3 +411,122 @@ export const systemDiagnostics = sqliteTable("systemDiagnostics", {
 
 export type SystemDiagnostic = typeof systemDiagnostics.$inferSelect;
 export type InsertSystemDiagnostic = typeof systemDiagnostics.$inferInsert;
+
+// ─── Mission planning ────────────────────────────────────────────────────────
+// The editor model and its MAVLink compilation live in shared/mission. Child
+// rows cascade with their mission (foreign_keys = ON in server/db.ts).
+
+/**
+ * Missions: one flight plan for one drone. Status only changes when the
+ * companion confirms a job (see server/missionsDb.ts applyMissionJobResult).
+ */
+export const missions = sqliteTable(
+  "missions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    droneId: text("droneId").notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    status: text("status", {
+      enum: ["draft", "uploaded", "armed", "executing", "paused", "aborted", "completed"],
+    }).default("draft").notNull(),
+    defaultAltitude: real("defaultAltitude").default(30).notNull(),
+    /** m/s; 0 keeps the flight controller's speed */
+    defaultSpeed: real("defaultSpeed").default(5).notNull(),
+    rtlAfterMission: integer("rtlAfterMission", { mode: "boolean" }).default(true).notNull(),
+    /** Incremented on every save; a save must name the revision it edited (lost-update guard). */
+    revision: integer("revision").default(1).notNull(),
+    /** sha256 of the compiled plan the flight controller confirmed holding; null = not on the FC. */
+    uploadedPlanHash: text("uploadedPlanHash"),
+    uploadedAt: integer("uploadedAt", { mode: "timestamp" }),
+    /** Most recent mission job and its error, for the status line. */
+    lastJobId: integer("lastJobId"),
+    lastError: text("lastError"),
+    createdBy: integer("createdBy"),
+    createdAt: integer("createdAt", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+    updatedAt: integer("updatedAt", { mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdate(() => new Date()),
+  },
+  (t) => [index("missions_droneId_idx").on(t.droneId)]
+);
+
+export type Mission = typeof missions.$inferSelect;
+export type InsertMission = typeof missions.$inferInsert;
+
+export const missionWaypoints = sqliteTable(
+  "missionWaypoints",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    missionId: integer("missionId").notNull().references(() => missions.id, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    /** MAV_CMD: 16 waypoint, 82 spline, 19 loiter time, 17 loiter unlimited, 21 land */
+    command: integer("command").default(16).notNull(),
+    latitude: real("latitude").notNull(),
+    longitude: real("longitude").notNull(),
+    altitude: real("altitude").notNull(),
+    frame: text("frame", { enum: ["relative", "terrain"] }).default("relative").notNull(),
+    holdTime: real("holdTime").default(0).notNull(),
+    speed: real("speed"),
+    label: text("label"),
+  },
+  (t) => [index("missionWaypoints_missionId_idx").on(t.missionId)]
+);
+
+export type MissionWaypoint = typeof missionWaypoints.$inferSelect;
+export type InsertMissionWaypoint = typeof missionWaypoints.$inferInsert;
+
+export const missionFences = sqliteTable(
+  "missionFences",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    missionId: integer("missionId").notNull().references(() => missions.id, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    kind: text("kind", { enum: ["polygon", "circle"] }).notNull(),
+    inclusion: integer("inclusion", { mode: "boolean" }).notNull(),
+    /** [[lat, lng], ...] for polygons */
+    vertices: text("vertices", { mode: "json" }).$type<[number, number][]>(),
+    centerLatitude: real("centerLatitude"),
+    centerLongitude: real("centerLongitude"),
+    radius: real("radius"),
+  },
+  (t) => [index("missionFences_missionId_idx").on(t.missionId)]
+);
+
+export type MissionFence = typeof missionFences.$inferSelect;
+export type InsertMissionFence = typeof missionFences.$inferInsert;
+
+export const missionRallyPoints = sqliteTable(
+  "missionRallyPoints",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    missionId: integer("missionId").notNull().references(() => missions.id, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    latitude: real("latitude").notNull(),
+    longitude: real("longitude").notNull(),
+    altitude: real("altitude").notNull(),
+    label: text("label"),
+  },
+  (t) => [index("missionRallyPoints_missionId_idx").on(t.missionId)]
+);
+
+export type MissionRallyPoint = typeof missionRallyPoints.$inferSelect;
+export type InsertMissionRallyPoint = typeof missionRallyPoints.$inferInsert;
+
+/** Reusable waypoint patterns, stored relative to their centroid (east/north metres). */
+export const missionTemplates = sqliteTable("missionTemplates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  description: text("description"),
+  category: text("category", { enum: ["survey", "patrol", "inspection", "custom"] }).default("custom").notNull(),
+  /** TemplateWaypoint[] (shared/mission/patterns.ts) */
+  waypoints: text("waypoints", { mode: "json" }).notNull(),
+  defaultAltitude: real("defaultAltitude").default(30).notNull(),
+  defaultSpeed: real("defaultSpeed").default(5).notNull(),
+  createdBy: integer("createdBy"),
+  createdAt: integer("createdAt", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+});
+
+export type MissionTemplateRow = typeof missionTemplates.$inferSelect;
+export type InsertMissionTemplate = typeof missionTemplates.$inferInsert;

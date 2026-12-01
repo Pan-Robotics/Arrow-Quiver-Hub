@@ -68,17 +68,22 @@ describe("Mission Planner - Home.tsx Integration", () => {
     expect(source).toContain("icon: Map");
   });
 
-  it("has a Coming Soon placeholder in renderApp switch", async () => {
+  it("renders the Mission Planner app (no longer a placeholder)", async () => {
     const fs = await import("fs");
     const source = fs.readFileSync("./client/src/pages/Home.tsx", "utf-8");
     expect(source).toContain('case "mission"');
-    // Verify the Coming Soon badge is present for this case
     const missionBlock = source.substring(
       source.indexOf('case "mission"'),
       source.indexOf('case "analytics"')
     );
-    expect(missionBlock).toContain("Coming Soon");
-    expect(missionBlock).toContain("Mission Planner");
+    expect(missionBlock).toContain("<MissionPlannerApp />");
+    expect(missionBlock).not.toContain("Coming Soon");
+  });
+
+  it("is installable from the App Store", async () => {
+    const fs = await import("fs");
+    const source = fs.readFileSync("./client/src/components/apps/AppStore.tsx", "utf-8");
+    expect(source).toMatch(/isInstallable = \[[^\]]*"mission"/);
   });
 });
 

@@ -92,7 +92,8 @@ async function startServer() {
     console.log(`Server running on http://localhost:${port}/ (listening on ${host}:${port})`);
 
     // Start the job reliability reaper (runs every 60s)
-    startJobReaper(60_000);
+    // 10 s: flight-action jobs expire within seconds and the Mission Planner shows the outcome.
+    startJobReaper(10_000);
     // Start the outbound "pull" data plane for any drones in pull mode
     // (Tailscale Phase B). No-op when every drone is in the default push mode.
     startDroneSubscribers().catch((err) =>

@@ -4,7 +4,6 @@ const HUB_TITLE = "Quiver Hub";
 const HUB_SUBTITLE = "UAV Data Pipeline Platform";
 const QUIVER_LOGO = "/quiver-logo.png";
 import { Radio, Gauge, Package, Sparkles, Settings, Camera, ScrollText, Map, BarChart3 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import AppSidebar, { App } from "@/components/AppSidebar";
 import LidarApp from "@/components/apps/LidarApp";
 import TelemetryApp from "@/components/apps/TelemetryApp";
@@ -15,6 +14,7 @@ import AppRenderer from "@/components/apps/AppRenderer";
 import AppManagement from "@/pages/AppManagement";
 import FlightAnalyticsApp from "@/components/apps/FlightAnalyticsApp";
 import LogsOtaApp from "@/components/apps/LogsOtaApp";
+import MissionPlannerApp from "@/components/apps/mission/MissionPlannerApp";
 import { trpc } from "@/lib/trpc";
 
 export default function Home() {
@@ -130,16 +130,7 @@ export default function Home() {
       case "logs-ota":
         return <LogsOtaApp />;
       case "mission":
-        return (
-          <div className="h-full flex items-center justify-center">
-            <div className="text-center">
-              <Map className="mx-auto mb-4 text-muted-foreground" size={64} />
-              <h2 className="text-2xl font-semibold mb-2">Mission Planner</h2>
-              <p className="text-muted-foreground mb-1">Plan and execute autonomous flight missions with waypoints, geofencing, and return-to-home.</p>
-              <Badge variant="secondary" className="mt-3">Coming Soon</Badge>
-            </div>
-          </div>
-        );
+        return <MissionPlannerApp />;
       case "analytics":
         return <FlightAnalyticsApp />;
       default:
