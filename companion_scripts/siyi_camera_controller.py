@@ -51,6 +51,11 @@ logger = logging.getLogger('siyi_camera')
 SIYI_CAMERA_IP = CONFIG.get("SIYI_CAMERA_IP", "")
 SIYI_SDK_PORT = CONFIG.get("SIYI_SDK_PORT", "37260")
 SIYI_RTSP_PORT = CONFIG.get("SIYI_RTSP_PORT", "8554")
+# SIYI SDK transport. UDP is SIYI's documented SDK transport; an A8 mini
+# (2026-12-01) answered every UDP request but accepted TCP connections without
+# ever replying and then closed them. "tcp" remains selectable.
+SIYI_TRANSPORT = (CONFIG.get("SIYI_TRANSPORT", "") or "udp").strip().lower()
+UDP_TIMEOUTS_BEFORE_RECONNECT = 3
 
 # Frame markers
 STX_LOW = 0x55
@@ -59,6 +64,10 @@ STX_HIGH = 0x66
 # Control byte values
 CTRL_NEED_ACK = 0x00
 CTRL_ACK_PACK = 0x01
+CTRL_ACK_REPLY = 0x02  # what A8 mini firmware actually sends in replies (captured on hardware)
+# Outgoing requests (captured on hardware): only CTRL 0x01 requests are answered.
+CTRL_REQUEST_REPLY = 0x01
+CTRL_NO_REPLY = 0x00
 
 # Command IDs
 class CmdId(IntEnum):
@@ -151,12 +160,16 @@ class SIYICameraController:
     """
     Controller for SIYI A8 mini gimbal camera.
     
-    Handles TCP communication with the camera using the SIYI SDK protocol.
-    All commands are sent as binary frames with CRC16 checksums.
+    Talks to the camera with the SIYI SDK protocol over UDP (default) or TCP
+    (SIYI_TRANSPORT). All commands are binary frames with CRC16 checksums.
     """
-    
-    def __init__(self, ip: str = SIYI_CAMERA_IP, port: int = SIYI_SDK_PORT):
+
+    def __init__(self, ip: str = SIYI_CAMERA_IP, port: int = SIYI_SDK_PORT, transport: str = SIYI_TRANSPORT):
         self.ip = ip
+        if transport not in ("udp", "tcp"):
+            raise ValueError("SIYI_TRANSPORT must be udp or tcp")
+        self.transport = transport
+        self._timeouts_in_a_row = 0
         try:
             self.port = int(port)
         except (ValueError, TypeError):
@@ -183,14 +196,18 @@ class SIYICameraController:
         
         Frame structure:
         - STX (2 bytes): 0x55 0x66
-        - CTRL (1 byte): 0x00 (need_ack) or 0x01 (ack_pack)
+        - CTRL (1 byte): 0x01 asks for a reply, 0x00 does not
         - Data_len (2 bytes): little-endian
         - SEQ (2 bytes): little-endian
         - CMD_ID (1 byte)
         - DATA (variable)
         - CRC16 (2 bytes): little-endian
+
+        Captured 2026-12-01 on an A8 mini over UDP: requests with CTRL 0x00
+        were never answered, the same requests with CTRL 0x01 always were
+        (matching SIYI's documented example 55 66 01 00 00 00 00 0d ...).
         """
-        ctrl = CTRL_NEED_ACK if need_ack else CTRL_ACK_PACK
+        ctrl = CTRL_REQUEST_REPLY if need_ack else CTRL_NO_REPLY
         data_len = len(data)
         seq = self._next_sequence()
         
@@ -214,6 +231,10 @@ class SIYICameraController:
         The hardware protocol documentation contains conflicting examples for
         the CTRL byte.  Accept both documented values here, but do not change
         the outgoing command convention without a captured hardware exchange.
+
+        Captured 2026-12-01 from an A8 mini (hardware ID 0x73...): replies carry
+        CTRL 0x02, e.g. firmware version
+        55 66 02 0800 0100 01 02030072 04040073 b47e (CRC valid). Accepted too.
         """
         if len(data) < 10:  # Minimum frame size
             raise ValueError(f"Response too short: {len(data)} bytes")
@@ -230,7 +251,7 @@ class SIYICameraController:
         expected_length = 10 + data_len
         if len(data) != expected_length:
             raise ValueError(f"Invalid response length: expected {expected_length}, got {len(data)}")
-        if ctrl not in (CTRL_NEED_ACK, CTRL_ACK_PACK):
+        if ctrl not in (CTRL_NEED_ACK, CTRL_ACK_PACK, CTRL_ACK_REPLY):
             raise ValueError(f"Invalid response CTRL byte: {ctrl:02x}")
         
         # Extract payload
@@ -296,10 +317,14 @@ class SIYICameraController:
             if cmd_id == CmdId.FUNCTION_FEEDBACK:
                 logger.debug("Received unsolicited SIYI function feedback: %s", payload.hex())
                 continue
-            if cmd_id != expected_cmd_id or sequence != expected_sequence:
+            # Match on the command only. The A8 mini numbers its replies with its
+            # own counter (requests sent with seq 0, 7, 300 were answered with
+            # 4, 5, 6 on 2026-12-01), so the request sequence is never echoed.
+            # Commands are serialized by self._lock, so the command ID suffices.
+            if cmd_id != expected_cmd_id:
                 logger.debug(
-                    "Discarding unmatched SIYI response cmd=%02x seq=%s while awaiting cmd=%02x seq=%s",
-                    cmd_id, sequence, expected_cmd_id, expected_sequence,
+                    "Discarding unmatched SIYI response cmd=%02x seq=%s while awaiting cmd=%02x",
+                    cmd_id, sequence, expected_cmd_id,
                 )
                 continue
             return payload
@@ -315,16 +340,34 @@ class SIYICameraController:
         self.connected = False
         self._receive_buffer.clear()
     
+    def _drain_stale_datagrams(self) -> None:
+        """Drop replies left over from timed-out UDP requests before a new one."""
+        self._receive_buffer.clear()
+        while self.socket:
+            try:
+                if not self.socket.recv(4096):
+                    break
+            except (BlockingIOError, InterruptedError):
+                break
+            except OSError:
+                break
+
     async def connect(self) -> bool:
-        """Connect to the camera."""
+        """Connect to the camera (UDP: confirmed by a firmware-version reply)."""
         try:
             self._clear_connection()
-            self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            kind = socket.SOCK_DGRAM if self.transport == "udp" else socket.SOCK_STREAM
+            self.socket = socket.socket(socket.AF_INET, kind)
             self.socket.setblocking(False)
             loop = asyncio.get_running_loop()
             await asyncio.wait_for(loop.sock_connect(self.socket, (self.ip, self.port)), timeout=5.0)
             self.connected = True
-            logger.info(f"Connected to SIYI camera at {self.ip}:{self.port}")
+            self._timeouts_in_a_row = 0
+            if self.transport == "udp":
+                # UDP has no handshake: the camera is there only if it answers.
+                if await self._send_command(CmdId.FIRMWARE_VERSION, timeout=2.0) is None:
+                    raise ConnectionError("no reply to a firmware-version request over UDP")
+            logger.info(f"Connected to SIYI camera at {self.ip}:{self.port} ({self.transport.upper()})")
             return True
         except Exception as e:
             logger.error(f"Failed to connect to camera: {e}")
@@ -361,19 +404,29 @@ class SIYICameraController:
                     return None
                 sequence = self.sequence
                 frame = self._build_frame(cmd_id, data)
-                
+                if self.transport == "udp":
+                    self._drain_stale_datagrams()
+
                 # Send command
                 loop = asyncio.get_running_loop()
                 await loop.sock_sendall(self.socket, frame)
-                
+
                 if not expect_response:
                     return b''
-                
-                return await asyncio.wait_for(
+
+                payload = await asyncio.wait_for(
                     self._receive_response(cmd_id, sequence), timeout=timeout
                 )
+                self._timeouts_in_a_row = 0
+                return payload
             except asyncio.TimeoutError:
                 logger.warning(f"Timeout waiting for response to command {cmd_id:02x}")
+                self._timeouts_in_a_row += 1
+                if self.transport == "udp" and self._timeouts_in_a_row >= UDP_TIMEOUTS_BEFORE_RECONNECT:
+                    # No connection state on UDP: repeated silence means the camera is gone.
+                    logger.warning("No reply to %d requests in a row; reconnecting to the camera",
+                                   self._timeouts_in_a_row)
+                    self._clear_connection()
             except (OSError, ConnectionError) as e:
                 logger.error(f"Error sending command {cmd_id:02x}: {e}")
                 self._clear_connection()
@@ -389,6 +442,9 @@ class SIYICameraController:
     async def send_heartbeat(self) -> bool:
         """Send heartbeat packet to keep connection alive."""
         heartbeat = bytes([0x55, 0x66, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x59, 0x8B])
+        if self.transport == "udp":
+            # The SIYI heartbeat keeps a TCP session open; UDP has none to keep.
+            return self.connected
         if self.socket and self.connected:
             try:
                 loop = asyncio.get_running_loop()
@@ -604,6 +660,104 @@ class SIYICameraController:
 # Socket.IO Bridge for Quiver Hub
 # ============================================================================
 
+GIMBAL_CONTROL = (CONFIG.get("GIMBAL_CONTROL", "") or "fc").strip().lower()
+MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW = 1000
+MAV_RESULT_NAMES = {0: "accepted", 1: "temporarily rejected", 2: "denied", 3: "unsupported", 4: "failed", 5: "in progress"}
+
+
+class FcGimbal:
+    """Point the gimbal through the flight controller's mount manager.
+
+    When ArduPilot drives the gimbal itself (MNT1_TYPE, e.g. 8 = SIYI over
+    serial), it re-asserts its own target, so angles sent straight to the camera
+    are undone within a couple of seconds. Pointing therefore goes to the FC as
+    MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW through the companion's MAVLink router,
+    sharing ArduPilot's mount manager with the RC sticks and mission commands.
+    Zoom, photo, record and attitude read-back stay on the SIYI link.
+    """
+
+    def __init__(self, router: Optional[Tuple[str, int]] = None, sysid: Optional[int] = None,
+                 max_rate_dps: Optional[float] = None):
+        import fc_tool  # MAVLink 2 framing shared with the FC maintenance tool
+        self._fc_tool = fc_tool
+        self.router = router or fc_tool.router_address()
+        self.sysid = sysid or int(CONFIG.get("CAMERA_MAVLINK_SYSID", "") or 251)
+        self.max_rate = float(max_rate_dps or CONFIG.get("GIMBAL_MAX_RATE_DPS", "") or 90.0)
+        self.socket: Optional[socket.socket] = None
+        self._seq = 0
+        self._lock = asyncio.Lock()
+        self.last_error: Optional[str] = None
+
+    def _open(self) -> socket.socket:
+        if self.socket is None:
+            self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.socket.bind(("127.0.0.1", 0))
+            self.socket.setblocking(False)
+        return self.socket
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                if not self.socket.recv(4096):
+                    return
+            except (BlockingIOError, InterruptedError, OSError):
+                return
+
+    async def _command(self, command: int, *params: float, timeout: float = 1.5) -> bool:
+        async with self._lock:
+            sock = self._open()
+            self._drain()  # the router also forwards FC telemetry to us
+            frame = self._fc_tool.mavlink2_frame(
+                76, self._fc_tool.command_long(command, *params), seq=self._seq, sysid=self.sysid)
+            self._seq = (self._seq + 1) & 0xFF
+            loop = asyncio.get_running_loop()
+            await loop.sock_sendto(sock, frame, self.router)
+            deadline = loop.time() + timeout
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    self.last_error = "no reply from the flight controller"
+                    logger.warning("Gimbal command %d: %s", command, self.last_error)
+                    return False
+                try:
+                    data = await asyncio.wait_for(loop.sock_recv(sock, 4096), remaining)
+                except asyncio.TimeoutError:
+                    continue
+                for msgid, payload in self._fc_tool.split_frames(data):
+                    if msgid == 77 and len(payload) >= 2 and (payload[0] | payload[1] << 8) == command:
+                        result = payload[2] if len(payload) > 2 else 0
+                        if result == 0:
+                            self.last_error = None
+                            return True
+                        self.last_error = f"flight controller: {MAV_RESULT_NAMES.get(result, result)}"
+                        logger.warning("Gimbal command %d: %s", command, self.last_error)
+                        return False
+
+    async def set_angles(self, yaw: float, pitch: float) -> bool:
+        """Absolute pitch/yaw in degrees (yaw relative to the vehicle)."""
+        nan = float("nan")
+        return await self._command(MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, pitch, yaw, nan, nan, 0, 0, 0)
+
+    async def rotate(self, yaw_speed: float, pitch_speed: float) -> bool:
+        """SIYI-style speeds (-100..100) as rates; (0, 0) stops."""
+        nan = float("nan")
+        scale = self.max_rate / 100.0
+        yaw_rate = max(-100.0, min(100.0, float(yaw_speed))) * scale
+        pitch_rate = max(-100.0, min(100.0, float(pitch_speed))) * scale
+        return await self._command(MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, nan, nan, pitch_rate, yaw_rate, 0, 0, 0)
+
+    async def center(self) -> bool:
+        return await self.set_angles(0.0, 0.0)
+
+    async def nadir(self) -> bool:
+        return await self.set_angles(0.0, -90.0)
+
+    def close(self) -> None:
+        if self.socket is not None:
+            self.socket.close()
+            self.socket = None
+
+
 class CameraWebSocketBridge:
     """
     Socket.IO bridge connecting SIYI camera to Quiver Hub.
@@ -631,6 +785,11 @@ class CameraWebSocketBridge:
         self.running = False
         self.sio = None
         self._connected_to_hub = False
+        if GIMBAL_CONTROL not in ("fc", "sdk"):
+            raise ValueError("GIMBAL_CONTROL must be fc or sdk")
+        # fc: point the gimbal through ArduPilot's mount manager (it owns the gimbal);
+        # sdk: point it directly over the SIYI link (only when the FC has no mount).
+        self.fc_gimbal: Optional[FcGimbal] = FcGimbal() if GIMBAL_CONTROL == "fc" else None
         
     async def connect_camera(self) -> bool:
         """Connect to the SIYI camera."""
@@ -742,12 +901,29 @@ class CameraWebSocketBridge:
         result = {"success": False, "action": action}
         
         try:
-            if action == 'rotate':
+            if self.fc_gimbal is not None and action in ('rotate', 'set_angles', 'center', 'nadir'):
+                # The FC owns the gimbal: point it through ArduPilot's mount manager.
+                yaw, pitch = params.get('yaw', 0), params.get('pitch', 0)
+                if action == 'rotate':
+                    ok = await self.fc_gimbal.rotate(yaw, pitch)
+                elif action == 'set_angles':
+                    ok = await self.fc_gimbal.set_angles(yaw, pitch)
+                elif action == 'center':
+                    ok = await self.fc_gimbal.center()
+                else:
+                    ok = await self.fc_gimbal.nadir()
+                result["success"] = ok
+                result["via"] = "flight_controller"
+                if not ok:
+                    result["error"] = "gimbal_command_failed"
+                    result["message"] = self.fc_gimbal.last_error
+
+            elif action == 'rotate':
                 yaw = params.get('yaw', 0)
                 pitch = params.get('pitch', 0)
                 success = await self.camera.rotate_gimbal(yaw, pitch)
                 result["success"] = success
-                
+
             elif action == 'set_angles':
                 yaw = params.get('yaw', 0)
                 pitch = params.get('pitch', 0)
@@ -759,10 +935,10 @@ class CameraWebSocketBridge:
                         "pitch": attitude.pitch,
                         "roll": attitude.roll
                     }
-                    
+
             elif action == 'center':
                 result["success"] = await self.camera.center_gimbal()
-                
+
             elif action == 'nadir':
                 result["success"] = await self.camera.nadir_gimbal()
                 
@@ -841,17 +1017,14 @@ class CameraWebSocketBridge:
             return
         
         self.running = True
-        
+        # The camera link is supervised for the whole service life, independent
+        # of the Hub session: it is reconnected whenever it drops and kept alive
+        # by the heartbeat even while the Hub is slow or unreachable (the camera
+        # closes an idle TCP connection).
+        supervisor = asyncio.create_task(self._camera_supervisor())
+
         while self.running:
             try:
-                # Connect to camera first
-                if not self.camera.connected:
-                    logger.info("Connecting to SIYI camera...")
-                    if not await self.connect_camera():
-                        logger.warning("Camera connection failed, retrying in 5s...")
-                        await asyncio.sleep(5)
-                        continue
-                
                 # Create Socket.IO async client
                 self.sio = socketio.AsyncClient(
                     reconnection=False,  # We handle reconnection in the outer loop
@@ -879,7 +1052,7 @@ class CameraWebSocketBridge:
                 async def disconnect():
                     logger.warning("Disconnected from Quiver Hub")
                     self._connected_to_hub = False
-                    await self.camera.stop_motion()
+                    await self._stop_gimbal()
                 
                 @self.sio.event
                 async def connect_error(data):
@@ -908,20 +1081,14 @@ class CameraWebSocketBridge:
                     auth={'apiKey': self.api_key, 'droneId': self.drone_id},
                 )
                 
-                # Start background tasks for heartbeat and status updates
-                heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+                # Status updates run per Hub session; the camera supervisor runs always.
                 status_task = asyncio.create_task(self._status_update_loop())
-                
+
                 try:
                     # Block until disconnected or stopped
                     await self.sio.wait()
                 finally:
-                    heartbeat_task.cancel()
                     status_task.cancel()
-                    try:
-                        await heartbeat_task
-                    except asyncio.CancelledError:
-                        pass
                     try:
                         await status_task
                     except asyncio.CancelledError:
@@ -930,7 +1097,7 @@ class CameraWebSocketBridge:
             except Exception as e:
                 logger.error(f"Socket.IO error: {e}")
                 self._connected_to_hub = False
-                await self.camera.stop_motion()
+                await self._stop_gimbal()
                 if self.sio and self.sio.connected:
                     try:
                         await self.sio.disconnect()
@@ -938,18 +1105,31 @@ class CameraWebSocketBridge:
                         pass
                 await asyncio.sleep(5)
 
+        supervisor.cancel()
+        try:
+            await supervisor
+        except asyncio.CancelledError:
+            pass
         await self._shutdown()
-    
-    async def _heartbeat_loop(self):
-        """Send heartbeat to camera periodically."""
+
+    async def _camera_supervisor(self, interval: float = 1.0, retry_after: float = 5.0):
+        """Keep the camera link up: heartbeat every second, reconnect when it drops."""
+        next_attempt = 0.0
         while self.running:
             try:
-                await self.camera.send_heartbeat()
-                await asyncio.sleep(1)
+                if self.camera.connected:
+                    await self.camera.send_heartbeat()
+                elif time.monotonic() >= next_attempt:
+                    logger.info("Connecting to SIYI camera...")
+                    if not await self.connect_camera():
+                        logger.warning("Camera connection failed, retrying in %.0fs", retry_after)
+                        next_attempt = time.monotonic() + retry_after
+                await asyncio.sleep(interval)
             except asyncio.CancelledError:
-                break
+                raise
             except Exception as e:
-                logger.error(f"Heartbeat error: {e}")
+                logger.error(f"Camera supervisor error: {e}")
+                await asyncio.sleep(interval)
     
     async def _status_update_loop(self):
         """Send status updates to Quiver Hub periodically at 2 Hz."""
@@ -996,6 +1176,15 @@ class CameraWebSocketBridge:
         except Exception as e:
             logger.error(f"Failed to send status update: {e}")
     
+    async def _stop_gimbal(self):
+        """Best-effort zero rate on every path that can be moving the gimbal."""
+        if self.fc_gimbal is not None:
+            try:
+                await asyncio.wait_for(self.fc_gimbal.rotate(0, 0), 2.0)
+            except Exception as error:
+                logger.warning("Best-effort FC gimbal stop failed: %s", error)
+        await self.camera.stop_motion()
+
     async def _shutdown(self):
         """Unblock Socket.IO and leave the gimbal at zero velocity if possible."""
         self.running = False
@@ -1004,6 +1193,12 @@ class CameraWebSocketBridge:
                 await self.sio.disconnect()
             except Exception:
                 logger.debug("Socket.IO disconnect during shutdown failed", exc_info=True)
+        if self.fc_gimbal is not None:
+            try:
+                await asyncio.wait_for(self.fc_gimbal.rotate(0, 0), 2.0)
+            except Exception:
+                logger.debug("FC gimbal stop during shutdown failed", exc_info=True)
+            self.fc_gimbal.close()
         await self.camera.disconnect(stop_motion=True)
 
     def stop(self):

@@ -83,6 +83,15 @@ python3 /chosen/folder/companion_config.py set /absolute/path/.env GO2RTC_API_PO
 
 ## Camera service details
 
+### Gimbal control
+
+`siyi_camera_controller.py` talks to the SIYI camera over UDP port 37260 (`SIYI_TRANSPORT=udp`, SIYI's documented SDK transport; the A8 mini accepts TCP connections but never replies on them). Zoom, photo, record and attitude read-back always use this link.
+
+Pointing (rotate, set angles, centre, nadir) depends on who owns the gimbal:
+
+- `GIMBAL_CONTROL=fc` (default): ArduPilot drives the gimbal (`MNT1_TYPE` set, e.g. 8 = SIYI on a serial port) and re-asserts its own target, so angles sent straight to the camera are undone within seconds. The controller sends `MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW` to the FC through the MAVLink router (system ID `CAMERA_MAVLINK_SYSID`, default 251), sharing ArduPilot's mount manager with the RC sticks and mission gimbal commands. Rotate speeds (-100..100) map to ±`GIMBAL_MAX_RATE_DPS` (default 90 °/s).
+- `GIMBAL_CONTROL=sdk`: pointing goes straight to the camera. Use only when the FC has no mount configured (`MNT1_TYPE=0`).
+
 ### Pipeline
 
 ```text
@@ -220,6 +229,24 @@ The installer takes the upstream from the existing FC link when it is blank, the
 ```bash
 sudo journalctl -u mavlink-router -f    # STATUS line every minute: FC up/down, clients, systems, frames
 ```
+
+## FC maintenance tool
+
+`fc_tool.py` maintains the flight controller from the Pi through the MAVLink router (its own system ID 248 and gRPC port 50060, so it never takes a service's link). Writes refuse while the vehicle is armed, and `set` saves a full parameter backup to `~/fc-param-backups/` before changing anything.
+
+```bash
+cd "$INSTALL_DIR"
+python3 fc_tool.py prearm                              # the FC's own pre-arm failures
+python3 fc_tool.py backup                              # every parameter -> ~/fc-param-backups/*.json
+python3 fc_tool.py get AUTO_OPTIONS NET_P1_PROTOCOL
+python3 fc_tool.py set AUTO_OPTIONS=2                  # backs up, writes, reads back
+python3 fc_tool.py restore ~/fc-param-backups/<file>.json AUTO_OPTIONS
+python3 fc_tool.py reboot                              # e.g. after NET_Pn_* changes
+python3 fc_tool.py upload-script net_webserver_put.lua # copy to /APM/scripts, verify CRC, restart scripting
+python3 fc_tool.py scripts                             # list /APM/scripts
+```
+
+`net_webserver_put.lua` (in this folder) is the FC web server that Logs & OTA downloads logs from; install it with `upload-script`. Fences, rally points, MAVLink FTP and the Remote ID BasicID need MAVLink 2 on the FC port.
 
 ## Operations
 

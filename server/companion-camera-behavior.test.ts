@@ -138,6 +138,7 @@ class Camera:
 async def main():
     bridge = CameraWebSocketBridge("https://hub.invalid", "drone-1", "key")
     bridge.camera = Camera()
+    bridge.fc_gimbal = None  # GIMBAL_CONTROL=sdk: pointing goes straight to the camera
     commands = [
         {"droneId": "drone-1", "command": {"type": "rotate", "yawSpeed": 50, "pitchSpeed": -20}},
         {"droneId": "drone-1", "command": {"type": "setAngles", "yaw": 1.5, "pitch": -2}},
@@ -243,5 +244,176 @@ asyncio.run(main())
     expect(output.crc_rejected).toBe(true);
     expect(output.stop_calls).toEqual([[0, 0]]);
     expect(output.disconnected).toBe(true);
+  });
+
+  it("supervises the camera link independently of the Hub: heartbeats, and reconnects after the camera drops it", () => {
+    const output = runPython(`
+import asyncio, json
+from siyi_camera_controller import CameraWebSocketBridge
+
+class FakeCamera:
+    def __init__(self):
+        self.connected, self.events = False, []
+    async def connect(self):
+        self.events.append("connect"); self.connected = True; return True
+    async def send_heartbeat(self):
+        self.events.append("heartbeat")
+        if self.events.count("heartbeat") == 2:   # the camera closes the TCP link
+            self.connected = False
+        return True
+
+async def main():
+    bridge = CameraWebSocketBridge("http://127.0.0.1:1", "drone", "key")
+    bridge.camera = FakeCamera()
+    bridge.running = True
+    task = asyncio.create_task(bridge._camera_supervisor(interval=0.01, retry_after=0.05))
+    await asyncio.sleep(0.4)
+    bridge.running = False
+    task.cancel()
+    try: await task
+    except asyncio.CancelledError: pass
+    events = bridge.camera.events
+    print(json.dumps({"connects": events.count("connect"), "first": events[:3],
+                      "heartbeats_after_reconnect": events[events.index("connect", 1):].count("heartbeat")}))
+asyncio.run(main())
+`);
+    expect(output.first).toEqual(["connect", "heartbeat", "heartbeat"]);
+    expect(output.connects).toBe(2);
+    expect(output.heartbeats_after_reconnect as number).toBeGreaterThan(0);
+  });
+
+  it("accepts the camera's reply for the awaited command whatever its sequence number, skipping other commands", () => {
+    const output = runPython(`
+import asyncio, json, struct
+from siyi_camera_controller import SIYICameraController, crc16_ccitt
+
+def reply(cmd, seq, payload=b"\\x01\\x02"):
+    body = b"\\x55\\x66\\x02" + struct.pack("<H", len(payload)) + struct.pack("<H", seq) + bytes([cmd]) + payload
+    return body + struct.pack("<H", crc16_ccitt(body))
+
+async def main():
+    camera = SIYICameraController()
+    camera.socket = object()
+    # an unrelated reply first, then the awaited command with the camera's own counter (5, not 0)
+    camera._receive_buffer.extend(reply(0x0A, 4, b"\\x09") + reply(0x0D, 5))
+    payload = await asyncio.wait_for(camera._receive_response(0x0D, 0), 1)
+    print(json.dumps({"payload": payload.hex()}))
+asyncio.run(main())
+`);
+    expect(output).toEqual({ payload: "0102" });
+  });
+
+  it("talks UDP by default: confirms the camera on connect, skips the TCP heartbeat, reconnects after repeated silence", () => {
+    const output = runPython(`
+import asyncio, json, socket, struct
+from siyi_camera_controller import SIYICameraController, crc16_ccitt
+
+def reply(cmd, seq, payload=b"\\x01\\x02\\x03\\x04"):
+    body = b"\\x55\\x66\\x02" + struct.pack("<H", len(payload)) + struct.pack("<H", seq) + bytes([cmd]) + payload
+    return body + struct.pack("<H", crc16_ccitt(body))
+
+import threading
+async def main():
+    fake = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); fake.bind(("127.0.0.1", 0)); fake.settimeout(0.2)
+    answering = {"on": True, "seen": [], "stop": False}
+    def fake_camera():
+        while not answering["stop"]:
+            try: data, addr = fake.recvfrom(512)
+            except socket.timeout: continue
+            answering["seen"].append(data[7])
+            answering.setdefault("ctrl", []).append(data[2])
+            if answering["on"] and data[2] == 0x01:   # like the A8 mini: only CTRL 0x01 requests are answered
+                fake.sendto(reply(data[7], 40 + len(answering["seen"])), addr)
+    threading.Thread(target=fake_camera, daemon=True).start()
+
+    camera = SIYICameraController("127.0.0.1", fake.getsockname()[1])
+    connected = await camera.connect()
+    heartbeat_sent = await camera.send_heartbeat()
+    attitude = await camera._send_command(0x0D, timeout=0.5)
+    answering["on"] = False
+    for _ in range(3):
+        await camera._send_command(0x0D, timeout=0.1)
+    answering["stop"] = True
+    print(json.dumps({
+        "transport": camera.transport, "connected": connected, "heartbeat_ok": heartbeat_sent,
+        "requests": answering["seen"][:2], "attitude": attitude.hex() if attitude else None,
+        "dropped_after_silence": not camera.connected,
+        "request_ctrl": sorted(set(answering["ctrl"])),
+    }))
+asyncio.run(main())
+`);
+    expect(output).toEqual({
+      transport: "udp", connected: true, heartbeat_ok: true,
+      requests: [1, 13], // firmware-version probe on connect (no heartbeat frame), then the attitude request
+      attitude: "01020304", dropped_after_silence: true,
+      request_ctrl: [1],
+    });
+  });
+
+  it("points the gimbal through the FC's mount manager when the FC owns it (GIMBAL_CONTROL=fc)", () => {
+    const output = runPython(`
+import asyncio, json, math, socket, struct, threading
+import fc_tool
+from siyi_camera_controller import CameraWebSocketBridge, FcGimbal
+
+router = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); router.bind(("127.0.0.1", 0)); router.settimeout(0.2)
+seen, state = [], {"stop": False, "deny": False}
+def fake_fc():
+    while not state["stop"]:
+        try: data, addr = router.recvfrom(512)
+        except socket.timeout: continue
+        for msgid, payload in fc_tool.split_frames(data):
+            payload = payload.ljust(33, b"\\x00")
+            p = struct.unpack("<7f", payload[:28]); command = struct.unpack("<H", payload[28:30])[0]
+            seen.append({"sysid": data[5], "command": command,
+                         "pitch": None if math.isnan(p[0]) else p[0], "yaw": None if math.isnan(p[1]) else p[1],
+                         "pitch_rate": None if math.isnan(p[2]) else p[2], "yaw_rate": None if math.isnan(p[3]) else p[3]})
+            result = 2 if state["deny"] else 0
+            ack = bytes([0xFD, 3, 0, 0, 0, 1, 1, 77, 0, 0]) + struct.pack("<HB", command, result) + b"\\x00\\x00"
+            router.sendto(ack, addr)
+threading.Thread(target=fake_fc, daemon=True).start()
+
+async def main():
+    bridge = CameraWebSocketBridge("http://127.0.0.1:1", "drone", "key")
+    bridge.fc_gimbal = FcGimbal(router=router.getsockname(), sysid=251, max_rate_dps=90)
+    results = []
+    for command in ({"type": "setAngles", "yaw": 10, "pitch": -45}, {"type": "rotate", "yawSpeed": 50, "pitchSpeed": -20},
+                    {"type": "center"}, {"type": "nadir"}):
+        results.append(await bridge.handle_command({"command": command}))
+    state["deny"] = True
+    denied = await bridge.handle_command({"command": {"type": "center"}})
+    state["stop"] = True
+    print(json.dumps({"results": [[r["action"], r["success"], r.get("via")] for r in results],
+                      "seen": seen[:4], "denied": [denied["success"], denied.get("message")]}))
+asyncio.run(main())
+`);
+    expect(output.results).toEqual([
+      ["set_angles", true, "flight_controller"], ["rotate", true, "flight_controller"],
+      ["center", true, "flight_controller"], ["nadir", true, "flight_controller"],
+    ]);
+    expect(output.seen).toEqual([
+      { sysid: 251, command: 1000, pitch: -45, yaw: 10, pitch_rate: null, yaw_rate: null },
+      { sysid: 251, command: 1000, pitch: null, yaw: null, pitch_rate: -18, yaw_rate: 45 },
+      { sysid: 251, command: 1000, pitch: 0, yaw: 0, pitch_rate: null, yaw_rate: null },
+      { sysid: 251, command: 1000, pitch: -90, yaw: 0, pitch_rate: null, yaw_rate: null },
+    ]);
+    expect(output.denied).toEqual([false, "flight controller: denied"]);
+  });
+
+  it("parses a reply captured from an A8 mini, which uses CTRL 0x02, and still rejects other CTRL values", () => {
+    const output = runPython(`
+import json
+from siyi_camera_controller import SIYICameraController
+parser = SIYICameraController()
+captured = bytes.fromhex("5566020800010001020300720404007" + "3b47e")  # firmware version reply, 2026-12-01
+cmd, payload = parser._parse_response(captured)
+bad = bytearray(captured); bad[2] = 0x07
+try:
+    parser._parse_response(bytes(bad)); rejected = False
+except ValueError:
+    rejected = True
+print(json.dumps({"cmd": cmd, "payload": payload.hex(), "rejected": rejected}))
+`);
+    expect(output).toEqual({ cmd: 1, payload: "0203007204040073", rejected: true });
   });
 });

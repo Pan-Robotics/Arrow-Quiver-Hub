@@ -192,6 +192,9 @@ describe("Camera services installer (mocked privileged integration)", () => {
     expect(go2rtc).toContain(`EnvironmentFile=${run.envFile}`);
     expect(go2rtc).toContain(`Environment="QUIVER_ENV_FILE=${run.envFile}"`);
     expect(go2rtc).toContain("render-go2rtc");
+    // The install folder is root-owned: the render (atomic write) runs privileged, then hands the file to the service user.
+    expect(go2rtc).toContain("ExecStartPre=+/usr/bin/python3");
+    expect(go2rtc).toMatch(/ExecStartPre=\+\/bin\/chown \S+:\S+ "[^"]*go2rtc\.yaml"/);
     expect(go2rtc).toContain(`"${join(run.install, "companion_config.py")}"`);
     expect(go2rtc).toContain(`ExecStart="${join(run.install, "bin/go2rtc")}" -config "${join(run.install, "go2rtc.yaml")}"`);
     expect(funnel).toContain("--https=${TAILSCALE_FUNNEL_PORT}");

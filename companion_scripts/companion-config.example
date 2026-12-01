@@ -60,6 +60,15 @@ MAVLINK_UDP_PORT=14540
 
 # SIYI camera and go2rtc streaming
 SIYI_SDK_PORT=37260
+# SIYI SDK transport for gimbal/camera control: udp (SIYI's documented SDK
+# transport, default) or tcp.
+SIYI_TRANSPORT=udp
+# Who points the gimbal: fc (ArduPilot drives it, MNT1_TYPE set; the companion
+# sends MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW through mavlink-router) or sdk
+# (direct SIYI angles; only when the FC has no mount configured).
+GIMBAL_CONTROL=fc
+# CAMERA_MAVLINK_SYSID=251
+# GIMBAL_MAX_RATE_DPS=90
 SIYI_RTSP_PORT=8554
 STREAM_TYPE=sub
 # RTSP_URL=rtsp://SIYI_CAMERA_IP:SIYI_RTSP_PORT/STREAM_TYPE.264

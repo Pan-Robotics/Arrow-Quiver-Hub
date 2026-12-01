@@ -114,6 +114,9 @@ write_generated_units() {
 
     # go2rtc.yaml is regenerated from the shared .env before each start. This
     # makes RTSP host/port/stream edits take effect after `restart go2rtc`.
+    # The render runs privileged ("+"): the install folder is root-owned and the
+    # atomic write needs a temporary file beside the target. go2rtc itself stays
+    # unprivileged and reads the result (stream/listen settings only, no secrets).
     quiver_privileged tee "$SYSTEMD_DIR/go2rtc.service" >/dev/null <<EOF
 [Unit]
 Description=go2rtc WebRTC Streaming Server
@@ -129,7 +132,8 @@ EnvironmentFile=${env_file_unit}
 Environment=${env_assignment_unit}
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONNOUSERSITE=1
-ExecStartPre=/usr/bin/python3 ${config_helper_unit} render-go2rtc $(unit_path "$ENV_FILE") ${go2rtc_config_unit}
+ExecStartPre=+/usr/bin/python3 ${config_helper_unit} render-go2rtc $(unit_path "$ENV_FILE") ${go2rtc_config_unit}
+ExecStartPre=+/bin/chown ${SERVICE_USER}:${SERVICE_GROUP} ${go2rtc_config_unit}
 ExecStart=${go2rtc_bin_unit} -config ${go2rtc_config_unit}
 Restart=always
 RestartSec=5
@@ -323,6 +327,7 @@ install_services() {
     # quiver_copy avoids same-file copies, so this also works when launched from
     # the already-installed companion suite.
     quiver_copy siyi_camera_controller.py
+    quiver_copy fc_tool.py   # MAVLink framing used to point the gimbal through the FC
     quiver_copy camera_stream_service.py
     quiver_copy camera-stream.service
     quiver_copy siyi-camera.service
