@@ -128,6 +128,7 @@ WorkingDirectory=${install_dir_unit}
 EnvironmentFile=${env_file_unit}
 Environment=${env_assignment_unit}
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONNOUSERSITE=1
 ExecStartPre=/usr/bin/python3 ${config_helper_unit} render-go2rtc $(unit_path "$ENV_FILE") ${go2rtc_config_unit}
 ExecStart=${go2rtc_bin_unit} -config ${go2rtc_config_unit}
 Restart=always
@@ -236,7 +237,7 @@ install_dependencies() {
     echo -e "${GREEN}[1/5] Installing camera dependencies...${NC}"
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip curl jq
-    python3 -m pip install --break-system-packages -r "$SCRIPT_DIR/requirements-companion.txt"
+    quiver_pip_install -r "$SCRIPT_DIR/requirements-companion.txt"
     python3 "$SCRIPT_DIR/installer_support.py" sdk-preflight
 }
 

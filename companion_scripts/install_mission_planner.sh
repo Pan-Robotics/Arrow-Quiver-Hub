@@ -44,7 +44,8 @@ quiver_prompt API_KEY "API key" secret
 if [ -z "$(quiver_get API_KEY)" ]; then echo "API_KEY is required." >&2; exit 1; fi
 printf '\nThe mission service needs a MAVLink link to the FC that no other process holds.\n'
 printf 'FC_CONNECTION is %s.\n' "$(quiver_get FC_CONNECTION)"
-printf 'Leave blank to share FC_CONNECTION (only if logs-ota is not using it), or give a\n'
+printf 'With the MAVLink router installed this is udpout://127.0.0.1:14550 (shared safely).\n'
+printf 'Otherwise leave blank to share FC_CONNECTION (only if logs-ota is not using it), or give a\n'
 printf 'dedicated link, e.g. tcp://<FC_IP>:5761 or serial:///dev/ttyAMA2:921600.\n'
 quiver_prompt MISSION_FC_CONNECTION "Mission FC connection"
 quiver_prompt MISSION_POLL_INTERVAL "Job poll interval (seconds)"
@@ -60,7 +61,7 @@ quiver_confirm "Proceed with installation?" Y || { echo "Aborted."; exit 0; }
 
 apt-get update
 apt-get install -y python3 python3-pip
-python3 -m pip install --break-system-packages -r "$SCRIPT_DIR/requirements-companion.txt"
+quiver_pip_install -r "$SCRIPT_DIR/requirements-companion.txt"
 quiver_copy mission_planner.py
 quiver_install_helpers
 # Serial FC links need the dialout group; harmless otherwise.

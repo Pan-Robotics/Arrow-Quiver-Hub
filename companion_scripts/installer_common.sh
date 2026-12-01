@@ -5,6 +5,42 @@ quiver_privileged() {
     if [ "${EUID}" -eq 0 ]; then "$@"; else sudo "$@"; fi
 }
 
+# pip install into the system Python (Raspberry Pi OS marks it externally
+# managed). A pinned package that Debian already installed (e.g. python3-requests)
+# has no pip RECORD, so pip refuses to upgrade it ("uninstall-no-record-file").
+# Only for the package pip names, install pip's pinned copy with
+# --ignore-installed --no-deps (it lands in /usr/local and shadows the apt copy
+# without touching apt's files), then run the original install again. Applying
+# --ignore-installed to the whole requirement set would leave stale pip-owned
+# files and metadata behind (e.g. mavsdk 4 metadata beside the pinned 3.x).
+quiver_pip_install() {
+    local log status attempt name spec requirements="" previous=""
+    local args=("$@") i
+    for ((i = 0; i < ${#args[@]}; i++)); do
+        if [ "${args[$i]}" = "-r" ] && [ $((i + 1)) -lt ${#args[@]} ]; then requirements=${args[$((i + 1))]}; fi
+    done
+    log=$(mktemp)
+    for attempt in 1 2 3 4 5 6; do
+        status=0
+        quiver_privileged python3 -m pip install --break-system-packages "$@" >"$log" 2>&1 || status=$?
+        cat "$log"
+        [ "$status" -ne 0 ] || break
+        grep -q 'uninstall-no-record-file' "$log" || break
+        name=$(sed -n 's/^.*Cannot uninstall \([A-Za-z0-9._-]*\) .*$/\1/p' "$log" | head -n 1)
+        if [ -z "$name" ] || [ "$name" = "$previous" ]; then break; fi
+        previous=$name
+        spec=$name
+        if [ -n "$requirements" ] && [ -f "$requirements" ]; then
+            spec=$(grep -iE "^[[:space:]]*${name//[-_.]/[-_.]}[[:space:]]*(\[[^]]*\])?[[:space:]]*[=<>~!]" "$requirements" | head -n 1 | sed 's/[[:space:]]*#.*$//')
+            spec=${spec:-$name}
+        fi
+        echo "$name is owned by the OS (apt); installing pip's $spec alongside it."
+        quiver_privileged python3 -m pip install --break-system-packages --ignore-installed --no-deps "$spec" || { status=$?; break; }
+    done
+    rm -f "$log"
+    return "$status"
+}
+
 # With QUIVER_NONINTERACTIVE=1 (set by the single-command bootstrap, whose
 # stdin is the piped script) every prompt takes its default/existing value and
 # says so. Otherwise prompts read stdin as before, so answers may still be

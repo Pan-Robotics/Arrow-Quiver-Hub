@@ -975,6 +975,8 @@ export default function DroneConfig() {
               <p className="text-xs text-muted-foreground">
                 Installs the Hub client, telemetry forwarder and Logs &amp; OTA by default. Add
                 <span className="font-mono"> --services hub,telemetry,logs-ota,camera</span> for the camera stack (registers at the Pi's tailnet name, else its drone-subnet address),
+                <span className="font-mono"> --services hub,router,telemetry,logs-ota,mission</span> for Mission Planner (the router shares the FC's one MAVLink link;
+                set it with <span className="font-mono">--set MAVLINK_ROUTER_UPSTREAM=tcp://&lt;FC_IP&gt;:5760</span> or <span className="font-mono">--set FC_CONNECTION=tcp</span>),
                 <span className="font-mono"> --disable-uavcan</span> for a companion without a CAN bus, or
                 <span className="font-mono"> --dry-run</span> to only verify the download and print the plan.
               </p>

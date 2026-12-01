@@ -87,7 +87,7 @@ if systemctl is-active --quiet telemetry-forwarder.service; then
 fi
 apt-get update
 apt-get install -y python3 python3-pip
-python3 -m pip install --break-system-packages --upgrade -r "$SCRIPT_DIR/requirements-companion.txt"
+quiver_pip_install --upgrade -r "$SCRIPT_DIR/requirements-companion.txt"
 if ! python3 "$SCRIPT_DIR/installer_support.py" sdk-preflight; then
     echo "Repairing the exact legacy SDK package once (no native v4 migration)."
     python3 -m pip install --break-system-packages --force-reinstall --no-deps mavsdk==3.17.4

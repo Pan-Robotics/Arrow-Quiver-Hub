@@ -80,6 +80,26 @@ WEB_SERVER_URL = CONFIG.get('TELEMETRY_HUB_URL', '').strip() or CONFIG.get('WEB_
 API_KEY = CONFIG.get('API_KEY', '')
 DRONE_ID = CONFIG.get('DRONE_ID', 'quiver_001')
 MAVLINK_URL = CONFIG.get('MAVLINK_URL', 'udpin://0.0.0.0:14540')
+
+
+def mavsdk_identity(prefix, default_port, default_sysid):
+    """gRPC port and MAVLink system ID of this service's own mavsdk_server.
+
+    Every companion service runs its own mavsdk_server. They must not share a
+    gRPC port (gRPC sets SO_REUSEPORT, so a second server silently splits the
+    first one's calls) and, behind the MAVLink router, each needs its own
+    system ID so the FC addresses command acks to the service that sent them.
+    """
+    def number(key, default, low, high):
+        try:
+            value = int(str(CONFIG.get(key, "") or default).strip())
+        except ValueError:
+            return default
+        return value if low <= value <= high else default
+    return {
+        "port": number(prefix + "_MAVSDK_PORT", default_port, 1024, 65535),
+        "sysid": number(prefix + "_MAVSDK_SYSID", default_sysid, 1, 255),
+    }
 CAN_INTERFACE = CONFIG.get('CAN_INTERFACE', 'can0')
 UPDATE_RATE_HZ = CONFIG.get('UPDATE_RATE_HZ', '10')
 ENABLE_UAVCAN = CONFIG.get('ENABLE_UAVCAN', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
@@ -198,6 +218,12 @@ def uavcan_operational_mode():
         return dronecan.uavcan.protocol.NodeStatus().MODE_OPERATIONAL
     except Exception:
         return 0
+
+
+def uavcan_transfer_errors():
+    """Exception types for one malformed transfer (skipped, not fatal to the node)."""
+    error = getattr(getattr(dronecan, 'transport', None), 'TransferError', None)
+    return (error,) if isinstance(error, type) else ()
 
 
 def normalize_hub_url(value):
@@ -474,7 +500,7 @@ class TelemetryForwarder:
                 collector_tasks = []
                 try:
                     # This forwarder intentionally uses the legacy mavsdk.System API.
-                    drone = System()
+                    drone = System(**mavsdk_identity("TELEMETRY", 50051, 245))
                     await drone.connect(system_address=self.mavlink_url)
 
                     if not await self.wait_for_connection(drone):
@@ -781,8 +807,20 @@ class TelemetryForwarder:
                             )
 
                     node.add_handler(dronecan.uavcan.equipment.power.BatteryInfo, battery_callback)
+                    bad_transfers, last_report = 0, time.monotonic()
+                    skippable = uavcan_transfer_errors()
                     while not self.stop_event.is_set():
-                        node.spin(timeout=0.1)
+                        try:
+                            node.spin(timeout=0.1)
+                        except skippable:
+                            # One garbled multi-frame transfer (e.g. a dropped frame on a
+                            # busy bus: "Toggle bit value incorrect"). Skip it; the node
+                            # and every other transfer are fine.
+                            bad_transfers += 1
+                        if bad_transfers and time.monotonic() - last_report >= 60:
+                            self.logger.info('[UAVCAN] Skipped %d malformed transfers in the last %.0fs',
+                                             bad_transfers, time.monotonic() - last_report)
+                            bad_transfers, last_report = 0, time.monotonic()
                         self._health_update(can_ready=True)
                 except Exception as exc:
                     if not self.stop_event.is_set():

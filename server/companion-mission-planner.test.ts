@@ -29,7 +29,7 @@ function createStubs() {
   writeStub(root, "companion_config.py", "import os\n\ndef load_environment():\n    return dict(os.environ)\n\ndef validate_configuration(values, require_identity=True):\n    pass\n");
   writeStub(root, "installer_support.py", "def sdk_preflight():\n    pass\n");
   writeStub(root, "aiohttp/__init__.py", "class ClientTimeout:\n    def __init__(self, total=None): pass\n");
-  writeStub(root, "mavsdk/__init__.py", "class System:\n    pass\n");
+  writeStub(root, "mavsdk/__init__.py", "class System:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n");
   writeStub(
     root,
     "mavsdk/mission_raw.py",
@@ -75,7 +75,10 @@ class Raw:
         await asyncio.sleep(self.upload_delay)
         self.stores[kind] = items
     async def upload_mission(self, items): await self._store('upload_mission', 0, items)
-    async def upload_geofence(self, items): await self._store('upload_geofence', 1, items)
+    async def upload_geofence(self, items):
+        if getattr(self, 'mavlink1', False):  # MAVSDK on a MAVLink 1 link
+            raise RuntimeError("UNSUPPORTED: 'Unsupported'; origin: upload_geofence()")
+        await self._store('upload_geofence', 1, items)
     async def upload_rally_points(self, items): await self._store('upload_rally_points', 2, items)
     async def download_mission(self):
         return self.download_override if self.download_override is not None else self.stores[0]
@@ -188,6 +191,31 @@ print(json.dumps({
   });
 });
 
+describe("mission_planner.py FC refusal reasons", () => {
+  it("appends the FC's recent status texts to a refused flight action, but not to an upload", () => {
+    const result = runPython(`
+import time
+async def main():
+    svc, drone, hub = service()
+    async def refuse(): raise RuntimeError("FAILED: 'Failed'; origin: arm()")
+    drone.action.arm = refuse
+    mp.STATUS_TEXT_GRACE = 0
+    now = time.monotonic()
+    svc._status_texts.extend([(now - 60, 'PreArm: stale message'), (now, 'PreArm: GPS 1: Bad fix'),
+                              (now, 'PreArm: Fence requires position'), (now, 'PreArm: GPS 1: Bad fix')])
+    await svc.run_job(job(1, 'arm_vehicle'))
+    await svc.run_job(job(2, 'upload_mission', {'mission': [item(183)]}))
+    print(json.dumps(hub.completed))
+asyncio.run(main())
+`);
+    expect(result.status, result.stderr).toBe(0);
+    const [arm, upload] = lastJson(result.stdout);
+    expect(arm.success).toBe(false);
+    expect(arm.error).toBe("RuntimeError: FAILED: 'Failed'; origin: arm() | FC: PreArm: GPS 1: Bad fix; PreArm: Fence requires position");
+    expect(upload.error).not.toContain("FC:");
+  });
+});
+
 describe("mission_planner.py job handlers", () => {
   it("uploads to the three FC stores, verifies the read-back, and leaves empty stores untouched", () => {
     const result = runPython(`
@@ -201,18 +229,28 @@ async def main():
     drone.mission_raw.download_override = drone.mission_raw.stores[0][:2]
     partial = await svc.handle_upload(job(3, 'upload_mission', {'mission': MISSION}))
     refused = await svc.handle_upload(job(4, 'upload_mission', {'mission': [item(183)]}))
+    # A MAVLink 1 FC link: the fence is refused before the mission store is touched.
+    drone.mission_raw.download_override = None
+    drone.mission_raw.mavlink1 = True
+    drone.mission_raw.calls.clear()
+    before = list(drone.mission_raw.stores[0])
+    v1 = await svc.handle_upload(job(5, 'upload_mission', {'mission': MISSION, 'fence': FENCE}))
+    v1_untouched = drone.mission_raw.stores[0] == before and not drone.mission_raw.calls
     print(json.dumps({'ok': ok, 'calls': calls, 'second': second, 'only_mission': only_mission,
-                      'partial': partial, 'refused': refused}))
+                      'partial': partial, 'refused': refused, 'v1': v1, 'v1_untouched': v1_untouched}))
 asyncio.run(main())
 `);
     expect(result.status, result.stderr).toBe(0);
     const out = lastJson(result.stdout);
     expect(out.ok).toEqual([true, null]);
     expect(out.calls).toEqual([
-      ["upload_mission", [[0, 1, 0, 16], [1, 0, 0, 22], [2, 0, 0, 16], [3, 0, 0, 20]]],
       ["upload_geofence", [[0, 0, 1, 5003]]],
       ["upload_rally_points", [[0, 0, 2, 5100]]],
+      ["upload_mission", [[0, 1, 0, 16], [1, 0, 0, 22], [2, 0, 0, 16], [3, 0, 0, 20]]],
     ]);
+    expect(out.v1[0]).toBe(false);
+    expect(out.v1[1]).toMatch(/cannot carry the fence.*MAVLink 2.*mission was not changed/);
+    expect(out.v1_untouched).toBe(true);
     expect(out.only_mission).toEqual([true, null]);
     expect(out.second.filter((c: string) => c.startsWith("upload"))).toEqual(["upload_mission"]);
     expect(out.partial[0]).toBe(false);

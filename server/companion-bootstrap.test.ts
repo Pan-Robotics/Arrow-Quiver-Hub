@@ -193,6 +193,36 @@ describe("installer_common.sh non-interactive mode", () => {
   }
   const prelude = `set -euo pipefail; source "$SCRIPT_DIR/installer_common.sh";`;
 
+  // A fake python3 that behaves like pip on Raspberry Pi OS: upgrading a
+  // Debian-owned package fails with uninstall-no-record-file unless pip is told
+  // to --ignore-installed. Every call is logged so the retry is observable.
+  // The fake pip refuses the full install until requests has been shadowed.
+  const pipPrelude = (mode: "debian-owned" | "broken") =>
+    `${prelude} quiver_privileged() { "$@"; }; calls=$(mktemp); shadowed=$(mktemp); req=$(mktemp);
+     printf 'mavsdk==3.17.4\\nrequests==2.34.2  # pinned\\n' > "$req";
+     python3() { echo "call: $*" >> "$calls";
+       ${mode === "broken" ? `echo "ERROR: no matching distribution"; return 9;` : `case " $* " in *" --ignore-installed "*) echo yes > "$shadowed"; return 0;; esac;
+       if [ -s "$shadowed" ]; then echo installed; return 0; fi
+       echo "error: uninstall-no-record-file"; echo "x Cannot uninstall requests 2.32.3"; return 1;`} };`;
+
+  it("pip helper shadows only the OS-owned package, at its pinned version, then reruns the install", () => {
+    const result = run(`${pipPrelude("debian-owned")} quiver_pip_install -r "$req"; echo "status=$?"; sed "s#$req#REQ#" "$calls"`);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("status=0");
+    const calls = result.stdout.split("\n").filter(line => line.startsWith("call:"));
+    expect(calls).toEqual([
+      "call: -m pip install --break-system-packages -r REQ",
+      "call: -m pip install --break-system-packages --ignore-installed --no-deps requests==2.34.2",
+      "call: -m pip install --break-system-packages -r REQ",
+    ]);
+  });
+
+  it("pip helper returns other pip failures unchanged and does not retry", () => {
+    const result = run(`${pipPrelude("broken")} status=0; quiver_pip_install -r "$req" || status=$?; echo "status=$status"; cat "$calls"`);
+    expect(result.stdout).toContain("status=9");
+    expect(result.stdout).not.toContain("--ignore-installed");
+  });
+
   it("takes defaults for reads and confirmations without consuming stdin", () => {
     const result = run(`${prelude} quiver_read ANSWER "Serial device" /dev/ttyAMA1; echo "answer=$ANSWER"; quiver_confirm "Proceed with installation?" Y && echo yes-default; quiver_confirm "Remove?" N || echo no-default; cat`, { QUIVER_NONINTERACTIVE: "1" }, "SHOULD-NOT-BE-READ-AS-ANSWER\n");
     expect(result.status, result.stderr).toBe(0);

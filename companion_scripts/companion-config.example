@@ -35,10 +35,25 @@ FC_MAVLINK_TCP_PORT=5760
 FC_CONNECTION=serial:///dev/ttyAMA1:921600
 # Mission Planner service (mission-planner.service): its own MAVLink link to the
 # FC. Blank uses FC_CONNECTION, which only works if no other service holds that
-# link open (a serial port admits one process). Prefer a dedicated link, e.g. a
-# second ArduPilot network port (tcp://192.168.144.51:5761) or TELEM serial port.
+# link open (a serial port admits one process). Prefer the MAVLink router below,
+# or a dedicated link (a second ArduPilot network port or TELEM serial port).
 MISSION_FC_CONNECTION=
 MISSION_POLL_INTERVAL=1
+# MAVLink router (mavlink-router.service, bootstrap --services ...,router): holds
+# the one FC link (tcp://FC_IP:5760 or serial:///dev/ttyAMA0:921600) and shares it
+# over local UDP. Its installer points FC_CONNECTION, MAVLINK_URL and
+# MISSION_FC_CONNECTION at udpout://127.0.0.1:<listen port>. Fences and rally
+# points need the FC port set to MAVLink 2 (NET_Pn_PROTOCOL / SERIALn_PROTOCOL=2).
+MAVLINK_ROUTER_UPSTREAM=
+MAVLINK_ROUTER_LISTEN=127.0.0.1:14550
+# Each service runs its own mavsdk_server: distinct gRPC ports and MAVLink system
+# IDs (defaults shown) keep their calls and command acks apart.
+# TELEMETRY_MAVSDK_PORT=50051
+# TELEMETRY_MAVSDK_SYSID=245
+# LOGS_OTA_MAVSDK_PORT=50052
+# LOGS_OTA_MAVSDK_SYSID=246
+# MISSION_MAVSDK_PORT=50053
+# MISSION_MAVSDK_SYSID=247
 MAVLINK_BIND_IP=0.0.0.0
 MAVLINK_UDP_PORT=14540
 # MAVLINK_URL=udpin://MAVLINK_BIND_IP:MAVLINK_UDP_PORT

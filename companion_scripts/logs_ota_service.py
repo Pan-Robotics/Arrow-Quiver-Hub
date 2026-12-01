@@ -68,6 +68,26 @@ from companion_config import load_environment
 # Load all files before configuration constants or parser defaults are defined.
 CONFIG = load_environment()
 
+
+def mavsdk_identity(prefix, default_port, default_sysid):
+    """gRPC port and MAVLink system ID of this service's own mavsdk_server.
+
+    Every companion service runs its own mavsdk_server. They must not share a
+    gRPC port (gRPC sets SO_REUSEPORT, so a second server silently splits the
+    first one's calls) and, behind the MAVLink router, each needs its own
+    system ID so the FC addresses command acks to the service that sent them.
+    """
+    def number(key, default, low, high):
+        try:
+            value = int(str(CONFIG.get(key, "") or default).strip())
+        except ValueError:
+            return default
+        return value if low <= value <= high else default
+    return {
+        "port": number(prefix + "_MAVSDK_PORT", default_port, 1024, 65535),
+        "sysid": number(prefix + "_MAVSDK_SYSID", default_sysid, 1, 255),
+    }
+
 def _configured_port(key, fallback):
     try:
         port = int(CONFIG.get(key, str(fallback)))
@@ -525,6 +545,7 @@ class FCLogSyncer:
         """
         if self.mavsdk_system is None:
             logger.warning("Arm state unavailable; refusing FC log sync")
+            self._arm_state_known = False
             return False
         stream = None
         try:
@@ -535,6 +556,7 @@ class FCLogSyncer:
             return armed is False  # Unknown/non-boolean samples are not DISARMED
         except Exception as e:
             logger.debug(f"Arm state check failed: {e}")
+            self._arm_state_known = False
             # A historical sample cannot authorize a new filesystem action.
             return False
         finally:
@@ -809,7 +831,11 @@ class FCLogSyncer:
             # Safety check
             if not await self._check_arm_state():
                 summary["armed"] = True
-                summary["error"] = "Drone is ARMED — skipping sync for safety"
+                summary["error"] = (
+                    "Drone is ARMED — skipping sync for safety"
+                    if getattr(self, "_arm_state_known", False) and self._armed
+                    else "Arm state unknown (no FC telemetry yet) — skipping sync for safety"
+                )
                 logger.info(summary["error"])
                 return summary
 
@@ -903,6 +929,13 @@ class FCLogSyncer:
 
         logger.info(f"FCLogSyncer started (scan-only) — store: {self.log_store_dir}, "
                     f"FC: {self.fc_url}")
+
+        # The FC connection is handed over moments after start; a scan before
+        # that can only report "arm state unknown", so give it up to 30 s.
+        for _ in range(30):
+            if self.mavsdk_system is not None or not running_flag():
+                break
+            await asyncio.sleep(1)
 
         while running_flag():
             try:
@@ -1010,7 +1043,7 @@ class MavFtpClient:
             return False
 
         try:
-            self.system = System()
+            self.system = System(**mavsdk_identity("LOGS_OTA", 50052, 246))
             logger.info(f"Connecting to FC: {self.connection_string}")
             await self.system.connect(system_address=self.connection_string)
 
@@ -1478,14 +1511,14 @@ class LogsOtaJobHandler:
     def _http_fc_reachable(self) -> bool:
         """Ping the FC web server root to check if it's online (e.g., after reboot).
         
-        Note: ArduPilot net_webserver.lua only supports GET, not HEAD.
-        We use stream=True and close immediately to avoid downloading the full page.
+        Note: ArduPilot net_webserver.lua only supports GET, not HEAD. The root
+        page is a short listing, so read it whole: hanging up while the Lua
+        script is still sending leaves it writing to a closed socket.
         """
         if not self.fc_url or not requests:
             return False
         try:
-            resp = requests.get(self.fc_url, timeout=self.HTTP_TIMEOUT, stream=True)
-            resp.close()
+            resp = requests.get(self.fc_url, timeout=self.HTTP_TIMEOUT)
             return resp.status_code == 200
         except Exception:
             return False
@@ -2593,7 +2626,10 @@ class DiagnosticsCollector:
             }
             try:
                 start = time.monotonic()
-                resp = requests.head(
+                # GET, not HEAD: ArduPilot's Lua web server answers only GET/PUT,
+                # so a HEAD probe never gets a reply and always reads "unreachable".
+                # The root page is a short listing; read it whole.
+                resp = requests.get(
                     self.fc_webserver_url,
                     timeout=3,
                     allow_redirects=False,

@@ -16,6 +16,7 @@ WorkingDirectory=WORKING_DIRECTORY_PLACEHOLDER
 EnvironmentFile=ENV_FILE_PLACEHOLDER
 Environment=ENV_ASSIGNMENT_PLACEHOLDER
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONNOUSERSITE=1
 # Runtime configuration is loaded from the shared .env; no Hub URL, API key,
 # camera address, or go2rtc endpoint is pinned into this unit.
 ExecStart=/usr/bin/python3 CAMERA_STREAM_SCRIPT_PLACEHOLDER

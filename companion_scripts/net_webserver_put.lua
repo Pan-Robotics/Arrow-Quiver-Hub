@@ -145,6 +145,9 @@ local UPLOAD_PATH_PREFIX = "/APM/"
 local PUT_FINAL_PATH = "/APM/ardupilot.abin"
 local PUT_STAGE_PATH = "/APM/.ardupilot.abin.part"
 local MAX_HEADER_BYTES = 8192
+-- Directory listings send this many rows per update (every 5 ms) so a big
+-- folder never exceeds the per-run Lua instruction budget (SCR_VM_I_COUNT).
+local DIR_ROWS_PER_UPDATE = 4
 local MAX_HEADER_LINES = 64
 
 -- The ArduPilot Lua sandbox documents io and remove(), but not an atomic
@@ -486,31 +489,45 @@ local function Client(sock, idx)
   <table>
    <tr><th align="left">Name</th><th align="left">Last modified</th><th align="left">Size</th></tr>
 ]], {path=path})
-      for _,d in ipairs(dlist) do
-         local skip = d == "."
-         if not skip then
-            local fullpath = self.full_path(path, d)
-            local name = d
-            local sizestr = "0"
-            local stat = fs:stat(fullpath)
-            local size = stat and stat:size() or 0
-            if is_hidden_dir(fullpath) or (stat and stat:is_directory()) then
-               name = name .. "/"
-            elseif size >= 100*1000*1000 then
-               sizestr = string.format("%uM", (size/(1000*1000)):toint())
-            else
-               sizestr = tostring(size)
-            end
-            local modtime = file_timestring(fullpath)
-            self.sendstring_vars([[<tr><td align="left"><a href="{name}">{name}</a></td><td align="left">{modtime}</td><td align="left">{size}</td></tr>
-]], { name=name, size=sizestr, modtime=modtime })
-         end
-      end
-      self.sendstring([[
+      -- Stream the rows a few per update. Listing a large folder (e.g. APM/LOGS)
+      -- in one pass exceeds the Lua instruction budget (SCR_VM_I_COUNT) and the
+      -- FC kills the script ("exceeded time limit"), which also blocks arming.
+      local i = 0
+      run = function()
+         local rows = 0
+         while rows < DIR_ROWS_PER_UPDATE do
+            i = i + 1
+            local d = dlist[i]
+            if d == nil then
+               self.sendstring([[
 </table>
 </body>
 </html>
 ]])
+               run = nil
+               self.remove()
+               return
+            end
+            if d ~= "." then
+               local fullpath = self.full_path(path, d)
+               local name = d
+               local sizestr = "0"
+               local stat = fs:stat(fullpath)
+               local size = stat and stat:size() or 0
+               if is_hidden_dir(fullpath) or (stat and stat:is_directory()) then
+                  name = name .. "/"
+               elseif size >= 100*1000*1000 then
+                  sizestr = string.format("%uM", (size/(1000*1000)):toint())
+               else
+                  sizestr = tostring(size)
+               end
+               local modtime = file_timestring(fullpath)
+               self.sendstring_vars([[<tr><td align="left"><a href="{name}">{name}</a></td><td align="left">{modtime}</td><td align="left">{size}</td></tr>
+]], { name=name, size=sizestr, modtime=modtime })
+               rows = rows + 1
+            end
+         end
+      end
    end
 
    -- send file content

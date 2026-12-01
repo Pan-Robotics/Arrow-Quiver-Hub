@@ -481,8 +481,9 @@ describe("Logs & OTA Updates - Install Script", () => {
   const source = fs.readFileSync("./companion_scripts/install_logs_ota.sh", "utf-8");
 
   it("installs required Python packages with --break-system-packages", () => {
-    expect(source).toContain("python3 -m pip install --break-system-packages");
-    expect(source).toContain('requirements-companion.txt');
+    // Through the shared helper, which adds the Raspberry Pi OS override.
+    expect(source).toContain('quiver_pip_install -r "$SCRIPT_DIR/requirements-companion.txt"');
+    expect(fs.readFileSync('./companion_scripts/installer_common.sh', 'utf-8')).toContain("python3 -m pip install --break-system-packages");
     expect(source).toContain('sdk-preflight');
     const requirements = fs.readFileSync('./companion_scripts/requirements-companion.txt', 'utf-8');
     expect(requirements).toContain('mavsdk==3.17.4');
@@ -661,9 +662,9 @@ describe("FC Web Server Health Check - Companion Script", () => {
     expect(source).toContain("self.fc_webserver_url = fc_webserver_url");
   });
 
-  it("performs HTTP HEAD ping to FC web server in collect()", () => {
-    expect(source).toContain("requests.head(");
-    expect(source).toContain("self.fc_webserver_url");
+  it("pings the FC web server with GET in collect() (the Lua server never answers HEAD)", () => {
+    expect(source).not.toContain("requests.head(");
+    expect(source).toContain("resp = requests.get(\n                    self.fc_webserver_url,");
     expect(source).toContain("timeout=3");
   });
 
@@ -1014,10 +1015,9 @@ describe("Hybrid OTA flash monitoring - HTTP helper methods", () => {
       source.indexOf("def _http_fc_reachable"),
       source.indexOf("def _check_file_exists")
     );
-    expect(reachableMethod).toContain(
-      "resp = requests.get(self.fc_url, timeout=self.HTTP_TIMEOUT, stream=True)"
-    );
-    expect(reachableMethod).toContain("resp.close()");
+    // Reads the short root page whole: no early hang-up mid-send to the Lua server.
+    expect(reachableMethod).toContain("resp = requests.get(self.fc_url, timeout=self.HTTP_TIMEOUT)");
+    expect(reachableMethod).not.toContain("stream=True");
   });
 
   it("_http_fc_reachable returns True on 200, False on exception", () => {

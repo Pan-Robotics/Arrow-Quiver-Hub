@@ -84,7 +84,7 @@ class _Telemetry:
     def in_air(self): return self._stream('in_air')
 
 class System:
-    def __init__(self):
+    def __init__(self, **kwargs):
         self.core = _Core()
         self.telemetry = _Telemetry()
 

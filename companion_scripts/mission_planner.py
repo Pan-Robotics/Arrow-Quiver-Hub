@@ -43,7 +43,9 @@ import math
 import platform
 import signal
 import sys
+import time
 import warnings
+from collections import deque
 from typing import Any, Dict, List, Optional, Tuple
 
 from companion_config import load_environment
@@ -70,9 +72,33 @@ except (OSError, ValueError):
 
 logger = logging.getLogger("mission_planner")
 
+
+def mavsdk_identity(prefix, default_port, default_sysid):
+    """gRPC port and MAVLink system ID of this service's own mavsdk_server.
+
+    Every companion service runs its own mavsdk_server. They must not share a
+    gRPC port (gRPC sets SO_REUSEPORT, so a second server silently splits the
+    first one's calls) and, behind the MAVLink router, each needs its own
+    system ID so the FC addresses command acks to the service that sent them.
+    """
+    def number(key, default, low, high):
+        try:
+            value = int(str(CONFIG.get(key, "") or default).strip())
+        except ValueError:
+            return default
+        return value if low <= value <= high else default
+    return {
+        "port": number(prefix + "_MAVSDK_PORT", default_port, 1024, 65535),
+        "sysid": number(prefix + "_MAVSDK_SYSID", default_sysid, 1, 255),
+    }
+
 # ── Protocol constants ────────────────────────────────────────────────────────
 
 HANDLED_JOB_TYPES = ("upload_mission", "arm_vehicle", "start_mission", "pause_mission", "rtl")
+FLIGHT_ACTIONS = ("arm_vehicle", "start_mission", "pause_mission", "rtl")
+STATUS_TEXT_KEEP = 30       # recent FC status texts kept for failure reports
+STATUS_TEXT_REPORT = 3      # at most this many appended to one error
+STATUS_TEXT_GRACE = 0.5     # seconds to wait for the FC's reason after a refusal
 PRIORITY_JOB_TYPES = ("rtl", "pause_mission")
 
 MAV_MISSION_TYPE_MISSION = 0
@@ -260,6 +286,9 @@ class MissionPlannerService:
         self._active: Dict[int, asyncio.Task] = {}
         self._worker: Optional[asyncio.Task] = None
         self._upload_task: Optional[asyncio.Task] = None
+        # Recent FC STATUSTEXT (e.g. "PreArm: ..."): a refused command's only explanation.
+        self._status_texts: deque = deque(maxlen=STATUS_TEXT_KEEP)
+        self._status_task: Optional[asyncio.Task] = None
         self.handlers = {
             "upload_mission": self.handle_upload,
             "arm_vehicle": self.handle_arm,
@@ -273,10 +302,33 @@ class MissionPlannerService:
     async def connect_fc(self) -> None:
         """Create the MAVSDK system once; mavsdk_server keeps reconnecting by itself."""
         if self.drone is None:
-            self.drone = System()
+            self.drone = System(**mavsdk_identity("MISSION", 50053, 247))
             logger.info("Connecting to the flight controller at %s", self.fc_connection)
             await self.drone.connect(system_address=self.fc_connection)
+        if self._status_task is None and hasattr(getattr(self.drone, "telemetry", None), "status_text"):
+            self._status_task = asyncio.ensure_future(self._collect_status_text())
         await self.wait_connected(FC_CONNECT_TIMEOUT)
+
+    async def _collect_status_text(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                async for status in self.drone.telemetry.status_text():
+                    text = str(getattr(status, "text", "") or "").strip()
+                    if text:
+                        self._status_texts.append((time.monotonic(), text))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("status_text stream ended (%s); resubscribing", type(exc).__name__)
+            await asyncio.sleep(2)
+
+    def fc_messages_since(self, since: float) -> List[str]:
+        """Distinct FC status texts received since *since* (monotonic), newest last."""
+        texts: List[str] = []
+        for stamp, text in self._status_texts:
+            if stamp >= since and text not in texts:
+                texts.append(text)
+        return texts[-STATUS_TEXT_REPORT:]
 
     async def wait_connected(self, timeout: float) -> bool:
         async def first_connected():
@@ -322,12 +374,23 @@ class MissionPlannerService:
         raw = self.drone.mission_raw
         self._upload_task = asyncio.current_task()
         try:
-            await raw.upload_mission(to_mavsdk_items(mission, MAV_MISSION_TYPE_MISSION))
+            # Fence and rally first: if the FC refuses them, its mission is
+            # still the previous one rather than a new mission without its fence.
             # Empty fence / rally lists leave the FC's existing stores untouched.
-            if fence:
-                await raw.upload_geofence(to_mavsdk_items(fence, MAV_MISSION_TYPE_FENCE))
-            if rally:
-                await raw.upload_rally_points(to_mavsdk_items(rally, MAV_MISSION_TYPE_RALLY))
+            for label, items, upload, kind in (("fence", fence, raw.upload_geofence, MAV_MISSION_TYPE_FENCE),
+                                               ("rally points", rally, raw.upload_rally_points, MAV_MISSION_TYPE_RALLY)):
+                if not items:
+                    continue
+                try:
+                    await upload(to_mavsdk_items(items, kind))
+                except Exception as exc:
+                    if "UNSUPPORTED" not in str(exc).upper():
+                        raise
+                    return False, (
+                        f"The FC link cannot carry the {label} (MAVSDK: unsupported). Fences and rally points "
+                        "need MAVLink 2 on the FC port this companion uses (ArduPilot NET_Pn_PROTOCOL or "
+                        "SERIALn_PROTOCOL = 2), or upload the plan without them. The FC's mission was not changed.")
+            await raw.upload_mission(to_mavsdk_items(mission, MAV_MISSION_TYPE_MISSION))
             downloaded = await raw.download_mission()
         finally:
             self._upload_task = None
@@ -389,6 +452,7 @@ class MissionPlannerService:
         job_id, job_type = job["id"], job["type"]
         # Report before the Hub's reaper gives up on the job.
         budget = max(5.0, float(job.get("timeoutSeconds") or 30) - 3.0)
+        started = time.monotonic()
         try:
             success, error = await asyncio.wait_for(self.handlers[job_type](job), budget)
         except asyncio.TimeoutError:
@@ -397,6 +461,14 @@ class MissionPlannerService:
             success, error = False, "Interrupted: the mission service is stopping"
         except Exception as exc:
             success, error = False, _short(exc)
+        if not success and job_type in FLIGHT_ACTIONS:
+            # Let the FC's explanation (sent with or just after its refusal) arrive.
+            await asyncio.sleep(STATUS_TEXT_GRACE)
+            messages = self.fc_messages_since(started - 1.0)
+            if messages:
+                error = f"{error} | FC: {'; '.join(messages)}"
+                if len(error) > MAX_ERROR_LENGTH:
+                    error = error[: MAX_ERROR_LENGTH - 1] + "…"
         if success:
             logger.info("Job %s (%s) done", job_id, job_type)
         else:
@@ -456,6 +528,9 @@ class MissionPlannerService:
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+        if self._status_task is not None:
+            self._status_task.cancel()
+            await asyncio.gather(self._status_task, return_exceptions=True)
         await self.hub.close()
 
 

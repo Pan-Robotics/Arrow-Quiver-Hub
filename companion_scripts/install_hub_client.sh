@@ -148,7 +148,7 @@ printf 'No DHCP server or host network interface configuration will be installed
 
 privileged apt-get update
 privileged apt-get install -y python3 python3-pip ca-certificates
-privileged python3 -m pip install --break-system-packages -r "$SCRIPT_DIR/requirements-companion.txt"
+quiver_pip_install -r "$SCRIPT_DIR/requirements-companion.txt"
 privileged python3 "$SCRIPT_DIR/installer_support.py" sdk-preflight
 # Install every fetched file, including shell/Python/Lua/service/Markdown files.
 while IFS= read -r -d '' file; do
@@ -178,6 +178,7 @@ WorkingDirectory=$(quiver_systemd_directory "$INSTALL_DIR")
 EnvironmentFile=$(quiver_systemd_environment_file "$ENV_FILE")
 Environment=$(quiver_systemd_path "QUIVER_ENV_FILE=$ENV_FILE")
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONNOUSERSITE=1
 ExecStart=/usr/bin/python3 $(quiver_systemd_path "$INSTALL_DIR/raspberry_pi_client.py")
 Restart=always
 RestartSec=5

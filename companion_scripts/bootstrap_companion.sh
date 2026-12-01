@@ -29,7 +29,7 @@ set -euo pipefail
 
 BOOTSTRAP_VERSION=2
 DEFAULT_SERVICES="hub,telemetry,logs-ota"
-SUITE_REQUIRED="raspberry_pi_client.py telemetry_forwarder.py logs_ota_service.py siyi_camera_controller.py camera_stream_service.py firmware_puller.lua net_webserver_put.lua install_hub_client.sh install_telemetry_forwarder.sh install_logs_ota.sh install_camera_services.sh installer_common.sh companion_config.py companion-config.example quiver-hub-client.service telemetry-forwarder.service logs-ota.service siyi-camera.service camera-stream.service COMPANION_SERVICES.md OTA_Setup_Guide.md installer_support.py requirements-companion.txt diagnose_companion.sh repair_companion_services.sh update_companion_suite.sh bootstrap_companion.sh hublink_service.py install_hublink.sh mission_planner.py install_mission_planner.sh"
+SUITE_REQUIRED="raspberry_pi_client.py telemetry_forwarder.py logs_ota_service.py siyi_camera_controller.py camera_stream_service.py firmware_puller.lua net_webserver_put.lua install_hub_client.sh install_telemetry_forwarder.sh install_logs_ota.sh install_camera_services.sh installer_common.sh companion_config.py companion-config.example quiver-hub-client.service telemetry-forwarder.service logs-ota.service siyi-camera.service camera-stream.service COMPANION_SERVICES.md OTA_Setup_Guide.md installer_support.py requirements-companion.txt diagnose_companion.sh repair_companion_services.sh update_companion_suite.sh bootstrap_companion.sh hublink_service.py install_hublink.sh mission_planner.py install_mission_planner.sh mavlink_router.py install_mavlink_router.sh"
 
 HUB_URL=""; DRONE_ID=""; API_KEY="${API_KEY:-}"; API_KEY_PROMPT=false; STREAM_PORT_OPT=""
 SERVICE_USER=""; INSTALL_DIR=""; SERVICES="$DEFAULT_SERVICES"; SOURCE="hub"
@@ -70,9 +70,12 @@ Tailscale (never touches an already-connected Pi unless --tailscale-rejoin):
   --tailscale-rejoin        Re-run `tailscale up` with the tags even if already connected
 
 What to install:
-  --services LIST      Comma list of hub,telemetry,logs-ota,camera,hublink,mission (default: hub,telemetry,logs-ota;
-                       pull mode adds hublink automatically). mission = Mission Planner service; give it
-                       its own FC link with --set MISSION_FC_CONNECTION=...
+  --services LIST      Comma list of hub,router,telemetry,logs-ota,camera,hublink,mission (default: hub,telemetry,logs-ota;
+                       pull mode adds hublink automatically). mission = Mission Planner service; it needs its
+                       own FC link (--set MISSION_FC_CONNECTION=...), or add router.
+                       router = MAVLink router: one FC link (--set MAVLINK_ROUTER_UPSTREAM=tcp://<FC_IP>:5760
+                       or serial:///dev/ttyAMA0:921600) shared over local UDP by every MAVSDK service.
+                       Use it when the FC has fewer MAVLink endpoints than the services need.
   --source hub|URL     Suite source: "hub" (default, from --hub-url) or a GitHub tree URL such as
                        https://github.com/Pan-Robotics/Arrow-Quiver-Hub/tree/<commit>/companion_scripts
   --disable-uavcan     Persist ENABLE_UAVCAN=false (FC-only telemetry) instead of aborting on a missing CAN bus
@@ -134,7 +137,7 @@ if [ "$DRY_RUN" = false ] && [ "$EUID" -ne 0 ]; then
 fi
 
 for service in ${SERVICES//,/ }; do
-    case "$service" in hub|telemetry|logs-ota|camera|hublink|mission) ;; *) die "Unknown service '$service' in --services (hub,telemetry,logs-ota,camera,hublink,mission)" 2 ;; esac
+    case "$service" in hub|router|telemetry|logs-ota|camera|hublink|mission) ;; *) die "Unknown service '$service' in --services (hub,router,telemetry,logs-ota,camera,hublink,mission)" 2 ;; esac
 done
 case ",$SERVICES," in *,hub,*) ;; *) SERVICES="hub,$SERVICES"; say "The Hub client suite is always installed first; services: $SERVICES" ;; esac
 [ "$TEST_SECONDS" -ge 1 ] && [ "$TEST_SECONDS" -le 300 ] 2>/dev/null || die "--test-run seconds must be 1..300" 2
@@ -288,7 +291,7 @@ case "$TS_STATE" in
     disconnected) say "Tailscale:     installed, not connected (pass --tailscale-authkey to join; push mode otherwise)." ;;
     *) say "Tailscale:     not installed (push mode on a shared network only; --tailscale-authkey --install-tailscale to join a tailnet)." ;;
 esac
-for unit in quiver-hub-client telemetry-forwarder logs-ota hublink mission-planner go2rtc tailscale-funnel siyi-camera camera-stream; do
+for unit in quiver-hub-client mavlink-router telemetry-forwarder logs-ota hublink mission-planner go2rtc tailscale-funnel siyi-camera camera-stream; do
     if systemctl list-unit-files "$unit.service" 2>/dev/null | grep -q "^$unit.service"; then
         say "Service:       $unit is $(systemctl is-enabled "$unit.service" 2>/dev/null || true)/$(systemctl is-active "$unit.service" 2>/dev/null || true)"
     fi
@@ -447,6 +450,7 @@ say ""
 say "== Plan =="
 say "1. Seed $ENV_FILE (HUB_URL, WEB_SERVER_URL, DRONE_ID, API_KEY$([ "$ALLOW_INSECURE" = true ] && printf ', ALLOW_INSECURE_HUB=true')${COMPANION_IP:+, COMPANION_IP=$COMPANION_IP}${EXTRA_SETTINGS[*]:+, ${EXTRA_SETTINGS[*]}})"
 say "2. install_hub_client.sh --local   (packages, suite -> $INSTALL_DIR, quiver-hub-client unit)"
+case ",$SERVICES," in *,router,*) say "2b. install_mavlink_router.sh   (one FC link shared over udp 127.0.0.1:14550 by every MAVSDK service)" ;; esac
 case ",$SERVICES," in *,telemetry,*) say "3. install_telemetry_forwarder.sh$([ "$DISABLE_UAVCAN" = true ] && printf ' --disable-uavcan')$([ "$TEST_RUN" = true ] && printf ' --test-run --test-seconds %s' "$TEST_SECONDS")$([ "$NO_START" = true ] && printf ' --no-start')" ;; esac
 case ",$SERVICES," in *,logs-ota,*) say "4. install_logs_ota.sh" ;; esac
 case ",$SERVICES," in *,camera,*) say "5. install_camera_services.sh   (CAMERA_REGISTRATION=auto: tailnet name if Tailscale is connected, else COMPANION_IP)" ;; esac
@@ -494,8 +498,16 @@ bash "$STAGING_DIR/install_hub_client.sh" --local
 step=1
 if [ "$NO_START" = false ]; then
     systemctl reset-failed quiver-hub-client.service 2>/dev/null || true
-    systemctl enable --now quiver-hub-client.service
+    systemctl enable quiver-hub-client.service
+    # restart, not --now: an already-running client must pick up the new suite and .env.
+    systemctl restart quiver-hub-client.service
 fi
+case ",$SERVICES," in *,router,*)
+    step=$((step+1)); say ""; say "== [$step] MAVLink router =="
+    ROUTER_ARGS=()
+    [ "$NO_START" = true ] && ROUTER_ARGS+=(--no-start)
+    bash "$INSTALL_DIR/install_mavlink_router.sh" "${ROUTER_ARGS[@]}" ;;
+esac
 case ",$SERVICES," in *,telemetry,*)
     step=$((step+1)); say ""; say "== [$step] Telemetry forwarder =="
     TELEMETRY_ARGS=()
@@ -561,7 +573,7 @@ say ""
 say "== Done =="
 say "Suite:         $INSTALL_DIR  (source $SOURCE_URL)"
 say "Configuration: $ENV_FILE"
-for unit in quiver-hub-client telemetry-forwarder logs-ota hublink mission-planner go2rtc tailscale-funnel siyi-camera camera-stream; do
+for unit in quiver-hub-client mavlink-router telemetry-forwarder logs-ota hublink mission-planner go2rtc tailscale-funnel siyi-camera camera-stream; do
     if systemctl list-unit-files "$unit.service" 2>/dev/null | grep -q "^$unit.service"; then
         say "Service:       $unit is $(systemctl is-enabled "$unit.service" 2>/dev/null || true)/$(systemctl is-active "$unit.service" 2>/dev/null || true)"
     fi

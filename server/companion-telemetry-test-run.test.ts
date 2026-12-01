@@ -55,7 +55,7 @@ class Telemetry:
     def in_air(self): return self.stream('air')
 
 class System:
-    def __init__(self):
+    def __init__(self, **kwargs):
         stats['constructs'] += 1
         self._server_process = None
         if flag('BAD_SDK'): raise RuntimeError('super-secret-key native System API mismatch')

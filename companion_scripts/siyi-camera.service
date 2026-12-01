@@ -15,6 +15,7 @@ WorkingDirectory=WORKING_DIRECTORY_PLACEHOLDER
 EnvironmentFile=ENV_FILE_PLACEHOLDER
 Environment=ENV_ASSIGNMENT_PLACEHOLDER
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONNOUSERSITE=1
 # Runtime configuration is loaded from the shared .env; this unit deliberately
 # contains no Hub URL, API key, or camera network address.
 ExecStart=/usr/bin/python3 SIYI_CONTROLLER_SCRIPT_PLACEHOLDER

@@ -17,6 +17,7 @@ For first-time setup and the network reservation table, start with [README.md](R
 | Tailscale Funnel | `tailscale` | `tailscale-funnel.service` | `install_camera_services.sh` | Public HTTPS signaling path for go2rtc (only with `CAMERA_REGISTRATION=funnel`) |
 | HubLink | `hublink_service.py` | `hublink.service` | `install_hublink.sh` | Pull-mode stream service: Hubs subscribe to this drone over the tailnet / drone subnet |
 | Mission Planner | `mission_planner.py` | `mission-planner.service` | `install_mission_planner.sh` | Executes the Hub's mission jobs (upload, arm, start, pause, RTL) on the FC |
+| MAVLink router | `mavlink_router.py` | `mavlink-router.service` | `install_mavlink_router.sh` | Holds the one FC link (TCP or serial) and shares it over local UDP with every MAVSDK service |
 
 All units log to journald and are configured to restart after a failure. The template units are rendered by the installers: they visibly contain `INSTALL_DIR_PLACEHOLDER`, `SERVICE_USER_PLACEHOLDER`, `SERVICE_GROUP_PLACEHOLDER`, and `ENV_FILE_PLACEHOLDER` before rendering. Do not copy a template straight into `/etc/systemd/system`.
 
@@ -174,14 +175,14 @@ MISSION_FC_CONNECTION=tcp://192.168.144.51:5761
 MISSION_POLL_INTERVAL=1
 ```
 
-**FC link.** A serial port can be held open by only one process. If logs-ota already uses `FC_CONNECTION`, give the mission service its own link: a second ArduPilot network port (`NET_Px_*`), a second TELEM port, or a UDP output from a MAVLink router. The installer warns when both services would share one link.
+**FC link.** A serial port can be held open by only one process, and ArduPilot's network TCP server (`NET_Pn_TYPE=4`) accepts only two clients. If logs-ota already uses `FC_CONNECTION`, give the mission service its own link: install the MAVLink router (below; recommended), or use a second ArduPilot network port (`NET_Px_*`) or TELEM port. The installer warns when both services would share one link.
 
 **What each job does.**
 
 | Job | On the Pi |
 |---|---|
-| `upload_mission` | Bounds-checks the Hub-compiled items (allowed commands per store, coordinates, altitudes). Writes the mission, then the fence and rally stores if the plan has them; an empty fence or rally list leaves the FC's store untouched. Reads the mission back and reports success only if it matches. |
-| `arm_vehicle` | `action.arm()`; the FC's pre-arm checks still apply. |
+| `upload_mission` | Bounds-checks the Hub-compiled items (allowed commands per store, coordinates, altitudes). Writes the fence and rally stores first if the plan has them (an empty list leaves that store untouched), then the mission, so a refused fence leaves the FC's mission unchanged. Reads the mission back and reports success only if it matches. |
+| `arm_vehicle` | `action.arm()`; the FC's pre-arm checks still apply. A refusal is reported with the FC's own reasons (its recent `PreArm:`/`Arm:` status texts). |
 | `start_mission` | Refuses unless the vehicle is armed and the FC's mission equals the plan the operator is starting, then switches to AUTO. |
 | `pause_mission` | `mission_raw.pause_mission()`, falling back to `action.hold()`. |
 | `rtl` | Cancels an upload in progress, then `action.return_to_launch()`. |
@@ -193,11 +194,31 @@ Pause and RTL are claimed and run as soon as they are seen, even during an uploa
 - Start within `DISARM_DELAY` seconds of arming.
 - Fences are enforced only when enabled (`FENCE_ENABLE` or an RC switch). The breach action is `FENCE_ACTION`.
 - Rally points are used on RTL according to the `RALLY_*` parameters.
+- Fences and rally points need **MAVLink 2** on the FC port the companion uses (`NET_Pn_PROTOCOL=2` or `SERIALn_PROTOCOL=2`). On a MAVLink 1 port the mission protocol cannot say which store an item belongs to, so MAVSDK refuses fence and rally uploads; the job fails with that explanation and the FC's mission is left unchanged. Plans without a fence or rally points upload normally.
 
 ```bash
 sudo systemctl status mission-planner
 sudo journalctl -u mission-planner -f
 python3 "$INSTALL_DIR/mission_planner.py" --check    # offline config and dependency check
+```
+
+## MAVLink router
+
+The FC usually offers fewer MAVLink endpoints than the companion needs (telemetry, logs/OTA and Mission Planner each run their own MAVSDK). `mavlink_router.py` holds the single FC link and serves the services over UDP on the loopback interface. Install it with `sudo bash install_mavlink_router.sh`, or add `router` to the bootstrap's `--services` (for example `--services hub,router,telemetry,logs-ota,mission --set FC_CONNECTION=tcp`).
+
+```dotenv
+MAVLINK_ROUTER_UPSTREAM=tcp://192.168.144.51:5760    # or serial:///dev/ttyAMA0:921600
+MAVLINK_ROUTER_LISTEN=127.0.0.1:14550
+```
+
+The installer takes the upstream from the existing FC link when it is blank, then points `FC_CONNECTION`, `MAVLINK_URL` and `MISSION_FC_CONNECTION` at `udpout://127.0.0.1:14550` and restarts the running services.
+
+- Every frame from the FC goes to every connected service, except replies addressed to one system: command acks, mission protocol and MAVLink FTP go only to the service that asked. MAVLink 1 acks carry no target, so they go to the oldest service still waiting on that command.
+- Each service runs its own `mavsdk_server` with its own gRPC port and MAVLink system ID: telemetry 50051/245, logs-ota 50052/246, mission 50053/247 (`<SERVICE>_MAVSDK_PORT`, `<SERVICE>_MAVSDK_SYSID`). Sharing a gRPC port would silently split one service's calls across two servers.
+- `MAVLINK_ROUTER_LISTEN=0.0.0.0:14550` also serves a ground station on the drone subnet (connect it as a UDP client to the Pi).
+
+```bash
+sudo journalctl -u mavlink-router -f    # STATUS line every minute: FC up/down, clients, systems, frames
 ```
 
 ## Operations

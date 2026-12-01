@@ -214,6 +214,7 @@ The companion scripts run on the Raspberry Pi, each as a systemd service with au
 | Logs & OTA | `logs_ota_service.py` | `logs-ota.service` | FC log download, OTA flash, diagnostics, remote logs |
 | HubLink | `hublink_service.py` | `hublink.service` | Pull mode: Hubs subscribe to the drone over the tailnet; single-writer control lease |
 | Mission Planner | `mission_planner.py` | `mission-planner.service` | Executes mission jobs (upload, arm, start, pause, RTL) on the FC via MAVSDK |
+| MAVLink router | `mavlink_router.py` | `mavlink-router.service` | Shares the FC's one MAVLink link (TCP or serial) with every MAVSDK service over local UDP |
 
 Each service has a corresponding install script (`install_*.sh`) that handles dependency installation, environment configuration, script deployment, and systemd service setup.
 

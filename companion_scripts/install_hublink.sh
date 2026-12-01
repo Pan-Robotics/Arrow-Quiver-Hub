@@ -67,7 +67,7 @@ quiver_confirm "Proceed with installation?" Y || { echo "Aborted."; exit 0; }
 
 apt-get update
 apt-get install -y python3 python3-pip
-python3 -m pip install --break-system-packages -r "$SCRIPT_DIR/requirements-companion.txt"
+quiver_pip_install -r "$SCRIPT_DIR/requirements-companion.txt"
 quiver_copy hublink_service.py
 quiver_install_helpers
 # Offline configuration check with the service account and interpreter settings.

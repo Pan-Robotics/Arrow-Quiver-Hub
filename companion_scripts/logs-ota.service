@@ -29,6 +29,7 @@ WorkingDirectory=WORKING_DIRECTORY_PLACEHOLDER
 EnvironmentFile=ENV_FILE_PLACEHOLDER
 Environment=ENV_ASSIGNMENT_PLACEHOLDER
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONNOUSERSITE=1
 # logs_ota_service.py loads deployment settings from the shared .env at runtime.
 # Keep ExecStart free of Hub credentials, URLs, and FC network values.
 ExecStart=/usr/bin/python3 LOGS_OTA_SCRIPT_PLACEHOLDER
