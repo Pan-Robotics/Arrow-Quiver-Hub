@@ -105,6 +105,9 @@ CAMERA_REGISTRATION=auto
 
 # Service operation
 CAN_INTERFACE=can0
+# FC battery instance shown as the main battery (MAVSDK id: 0 = BATT_*,
+# 1 = BATT2_*). The forwarder logs every instance the FC reports at startup.
+FC_BATTERY_ID=0
 # DroneCAN is active bus participation, not passive capture. Enable explicitly
 # after assigning an unused node ID and bench-testing CAN permissions.
 # Node IDs on Quiver: 111 = this forwarder (reserved), 110 = Tattu battery

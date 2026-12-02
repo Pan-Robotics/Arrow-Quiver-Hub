@@ -249,4 +249,25 @@ for url in ("http://hub.example", "http://8.8.8.8:3000", "http://1.1.1.1"):
         raise AssertionError("non-local insecure Hub URL accepted: " + url)
 `);
   });
+
+  it("never claims another service's jobs from the shared drone queue (mission planner, logs/OTA)", () => {
+    runPythonStub(`
+import sys
+sys.path.insert(0, ${JSON.stringify(scriptsDirectory)})
+import raspberry_pi_client as client_module
+
+client = client_module.QuiverHubClient("https://hub.example", "drone-1", "api-key", 5)
+claimed, completed = [], []
+client.acknowledge_job = lambda job_id: claimed.append(job_id) or True
+client.complete_job = lambda job_id, success, error=None: completed.append((job_id, success, error)) or True
+for job_id, job_type in enumerate(["start_mission", "rtl", "arm_vehicle", "pause_mission", "upload_mission",
+                                   "scan_fc_logs", "flash_firmware"], start=1):
+    client.process_job({"id": job_id, "type": job_type, "payload": {}})
+assert claimed == [] and completed == [], (claimed, completed)
+
+client.process_job({"id": 99, "type": "update_config", "payload": {"config": {}}})
+assert claimed == [99], claimed
+assert completed == [(99, False, "Remote file writes are disabled")], completed
+`);
+  });
 });

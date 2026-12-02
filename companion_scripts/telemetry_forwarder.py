@@ -104,6 +104,10 @@ CAN_INTERFACE = CONFIG.get('CAN_INTERFACE', 'can0')
 UPDATE_RATE_HZ = CONFIG.get('UPDATE_RATE_HZ', '10')
 ENABLE_UAVCAN = CONFIG.get('ENABLE_UAVCAN', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
 UAVCAN_NODE_ID = CONFIG.get('UAVCAN_NODE_ID', '111')
+# Which FC battery instance to report as battery_fc (MAVSDK battery id: 0 =
+# ArduPilot BATT_*, 1 = BATT2_*, ...). An FC with several monitors streams all
+# of them; mixing them makes the Hub's gauge jump between instances.
+FC_BATTERY_ID = CONFIG.get('FC_BATTERY_ID', '0')
 
 INGEST_PATH = '/api/rest/telemetry/ingest'
 MAX_UPDATE_RATE_HZ = 100.0
@@ -260,6 +264,11 @@ class TelemetryForwarder:
         self.enable_uavcan = enable_uavcan
         self.uavcan_node_id = validate_uavcan_node_id(uavcan_node_id)
         self.update_interval = 1.0 / self.update_rate_hz
+        try:
+            self.fc_battery_id = int(str(FC_BATTERY_ID).strip() or 0)
+        except ValueError:
+            raise ValueError('FC_BATTERY_ID must be a battery instance number (0, 1, ...)') from None
+        self._fc_batteries_seen = set()
 
         # Telemetry state (thread-safe with locks)
         self.telemetry_lock = threading.Lock()
@@ -644,6 +653,17 @@ class TelemetryForwarder:
         """Collect battery info from flight controller."""
         try:
             async for battery in drone.telemetry.battery():
+                battery_id = getattr(battery, 'id', 0)
+                if battery_id not in self._fc_batteries_seen:
+                    self._fc_batteries_seen.add(battery_id)
+                    self.logger.info(
+                        '[MAVLINK] FC battery id %d: %.2f V, %.0f%%%s',
+                        battery_id, battery.voltage_v, battery.remaining_percent,
+                        ' (reported as battery_fc)' if battery_id == self.fc_battery_id
+                        else f' (ignored; FC_BATTERY_ID={self.fc_battery_id})',
+                    )
+                if battery_id != self.fc_battery_id:
+                    continue
                 with self.telemetry_lock:
                     self.telemetry_data['battery_fc'] = {
                         'voltage_v': battery.voltage_v,

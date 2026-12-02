@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 MAX_CONFIG_BYTES = 1024 * 1024
+# Job types this client executes; every other type belongs to another service.
+HUB_CLIENT_JOB_TYPES = ("upload_file", "update_config")
 MAX_POLL_INTERVAL_SECONDS = 3600.0
 MAX_POLL_BACKOFF_SECONDS = 300.0
 STREAM_CHUNK_SIZE = 64 * 1024
@@ -744,6 +746,12 @@ class QuiverHubClient:
             return
         job_id = job["id"]
         job_type = job["type"]
+        # The drone's job queue is shared by every companion service (logs-ota,
+        # mission planner, ...). Claim only our own job types: acknowledging a
+        # start_mission or rtl here and failing it as "unknown" would swallow it.
+        if job_type not in HUB_CLIENT_JOB_TYPES:
+            logger.debug("Leaving job %d (%s) for the service that handles it", job_id, job_type)
+            return
         logger.info("Processing job %d", job_id)
         if not self.acknowledge_job(job_id):
             logger.error("Failed to acknowledge job %d", job_id)
