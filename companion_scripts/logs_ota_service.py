@@ -137,6 +137,21 @@ logging.basicConfig(
 )
 logger = logging.getLogger("logs_ota")
 
+# Every systemd unit the companion suite can install. Diagnostics reports the
+# ones present on this Pi; remote log streaming is limited to these.
+QUIVER_UNITS = (
+    "quiver-hub-client",
+    "mavlink-router",
+    "telemetry-forwarder",
+    "logs-ota",
+    "hublink",
+    "mission-planner",
+    "go2rtc",
+    "siyi-camera",
+    "camera-stream",
+    "tailscale-funnel",
+)
+
 
 # ArduPilot log names are plain file names.  Do not turn FC-provided listing
 # values into local paths, URLs, or symlink escape opportunities.
@@ -2511,13 +2526,7 @@ class DiagnosticsCollector:
     """
 
     # Services to monitor (systemd unit names)
-    MONITORED_SERVICES = [
-        "telemetry-forwarder.service",
-        "camera-stream.service",
-        "siyi-camera.service",
-        "logs-ota.service",
-        "quiver-hub-client.service",
-    ]
+    MONITORED_SERVICES = [f"{unit}.service" for unit in QUIVER_UNITS]
 
     def __init__(self, fc_webserver_url: str = None):
         self.fc_webserver_url = fc_webserver_url
@@ -2602,16 +2611,20 @@ class DiagnosticsCollector:
             except Exception:
                 pass
 
-        # Service statuses via systemctl
+        # Service statuses via systemctl, for the Quiver units installed on this
+        # Pi only: `systemctl is-active` reports "inactive" for a unit that does
+        # not exist, which would show optional services as down.
         services = {}
         for svc in self.MONITORED_SERVICES:
             try:
                 result = subprocess.run(
-                    ["systemctl", "is-active", svc],
+                    ["systemctl", "show", svc, "--property=LoadState", "--property=ActiveState"],
                     capture_output=True, text=True, timeout=5
                 )
-                status = result.stdout.strip()
-                services[svc.replace(".service", "")] = status
+                props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+                if props.get("LoadState") == "not-found":
+                    continue
+                services[svc.replace(".service", "")] = props.get("ActiveState") or "unknown"
             except Exception:
                 services[svc.replace(".service", "")] = "unknown"
         diag["services"] = services
@@ -2662,7 +2675,12 @@ class RemoteLogStreamer:
         self._active_streams: Dict[str, asyncio.subprocess.Process] = {}
 
     async def start_stream(self, service: str, lines: int = 50):
-        """Start streaming logs for a service."""
+        """Start streaming logs for a service (Quiver companion units only)."""
+        service = str(service or "").strip().removesuffix(".service")
+        if service not in QUIVER_UNITS:
+            # This service runs as root: never journal an arbitrary unit on request.
+            logger.warning("Refused log stream for %r: not a Quiver companion service", service)
+            return
         if service in self._active_streams:
             logger.info(f"Stream already active for {service}")
             return
@@ -2686,6 +2704,7 @@ class RemoteLogStreamer:
 
     async def stop_stream(self, service: str):
         """Stop streaming logs for a service."""
+        service = str(service or "").strip().removesuffix(".service")
         proc = self._active_streams.pop(service, None)
         if proc:
             logger.info(f"Stopping log stream for {service}")

@@ -1165,11 +1165,16 @@ function RemoteLogsTab({
   const [autoScroll, setAutoScroll] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  // Matches QUIVER_UNITS in companion_scripts/logs_ota_service.py (the companion refuses others).
   const services = [
     { value: "telemetry-forwarder", label: "Telemetry Forwarder" },
+    { value: "mission-planner", label: "Mission Planner" },
+    { value: "mavlink-router", label: "MAVLink Router" },
+    { value: "hublink", label: "HubLink" },
     { value: "logs-ota", label: "Logs & OTA" },
     { value: "camera-stream", label: "Camera Stream" },
     { value: "siyi-camera", label: "SIYI Camera" },
+    { value: "go2rtc", label: "go2rtc (video)" },
     { value: "quiver-hub-client", label: "Hub Client" },
   ];
 

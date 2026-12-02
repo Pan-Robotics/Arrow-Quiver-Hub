@@ -440,10 +440,16 @@ describe("Logs & OTA Updates - Companion Script", () => {
     expect(source).toContain("cpu_temp_c");
   });
 
-  it("monitors systemd service statuses", () => {
+  it("monitors the systemd status of every installed Quiver unit", () => {
     expect(source).toContain("MONITORED_SERVICES");
-    expect(source).toContain("systemctl");
-    expect(source).toContain("is-active");
+    // ActiveState from `systemctl show`, skipping units that are not installed
+    // (is-active would report an absent optional service as "inactive").
+    expect(source).toContain('"systemctl", "show", svc, "--property=LoadState", "--property=ActiveState"');
+    expect(source).toContain('props.get("LoadState") == "not-found"');
+    for (const unit of ["quiver-hub-client", "mavlink-router", "telemetry-forwarder", "logs-ota", "hublink",
+                        "mission-planner", "go2rtc", "siyi-camera", "camera-stream"]) {
+      expect(source).toContain(`"${unit}",`);
+    }
   });
 });
 
