@@ -107,7 +107,7 @@ class Driver:
     def __init__(self, interface): pass
     def close(self): stats['can_closes'] += 1
 class Node:
-    def __init__(self, driver, node_id):
+    def __init__(self, driver, node_id, mode=None):  # mode: the forwarder advertises OPERATIONAL (#285)
         stats['can_nodes'] += 1
         if flag('CAN_NOT_READY'): raise OSError('NoDevice super-secret-key')
     def add_handler(self, kind, callback): self.callback = callback
