@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from "react";
 import { io } from "socket.io-client";
 import { trpc } from "@/lib/trpc";
 import { DronePayloadCommands } from "@/components/DronePayloadCommands";
+import { AddExistingDroneDialog, ShareDroneDialog } from "@/components/ExistingDroneDialogs";
 import { buildCompanionEnvironment, buildCompanionInstallCommand, companionDefaults, defaultFcWebserverUrl, formatEnvironmentValue, hubAddressWarning } from "@/lib/companionEnvironment";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,8 @@ import { toast } from "sonner";
 import {
   Key,
   Plus,
+  Radar,
+  Share2,
   Copy,
   Eye,
   EyeOff,
@@ -94,6 +97,8 @@ export default function DroneConfig() {
 
   // New drone registration
   const [showRegisterDialog, setShowRegisterDialog] = useState(false);
+  const [showAddExistingDialog, setShowAddExistingDialog] = useState(false);
+  const [showShareDialog, setShowShareDialog] = useState(false);
   const [newDroneId, setNewDroneId] = useState("");
   const [newDroneName, setNewDroneName] = useState("");
 
@@ -645,6 +650,24 @@ export default function DroneConfig() {
             >
               <Plus className="w-4 h-4 mr-1" />
               Register Drone
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowAddExistingDialog(true)}
+              disabled={!isAuthenticated}
+            >
+              <Radar className="w-4 h-4 mr-1" />
+              Add Existing Drone
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowShareDialog(true)}
+              disabled={!isAuthenticated || !selectedDrone}
+            >
+              <Share2 className="w-4 h-4 mr-1" />
+              Share Drone
             </Button>
             <Button
               variant="outline"
@@ -1719,6 +1742,13 @@ export default function DroneConfig() {
             )}
           </DialogContent>
         </Dialog>
+
+        <AddExistingDroneDialog
+          open={showAddExistingDialog}
+          onOpenChange={setShowAddExistingDialog}
+          onAdded={droneId => setSelectedDrone(droneId)}
+        />
+        <ShareDroneDialog open={showShareDialog} onOpenChange={setShowShareDialog} droneId={selectedDrone} />
 
         {/* Register Drone Dialog */}
         <Dialog open={showRegisterDialog} onOpenChange={setShowRegisterDialog}>

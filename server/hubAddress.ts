@@ -53,7 +53,7 @@ function tailscaleBinaries(): string[] {
   return out;
 }
 
-function runTailscale(args: string[]): string | null {
+export function runTailscale(args: string[]): string | null {
   for (const bin of tailscaleBinaries()) {
     try {
       // Short timeout: this can sit in a request path (job creation). A hung CLI

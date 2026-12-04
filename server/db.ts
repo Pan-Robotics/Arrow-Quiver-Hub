@@ -212,7 +212,9 @@ export async function getActiveApiKeyForDrone(droneId: string): Promise<string |
     .select()
     .from(apiKeys)
     .where(and(eq(apiKeys.droneId, droneId), eq(apiKeys.isActive, true)))
-    .orderBy(desc(apiKeys.createdAt))
+    // createdAt has 1 s resolution: break ties by insertion order, so a key
+    // imported right after one was generated is the one presented.
+    .orderBy(desc(apiKeys.createdAt), desc(apiKeys.id))
     .limit(1);
 
   return result.length > 0 ? result[0].key : null;
@@ -271,6 +273,53 @@ export async function validateApiKey(key: string) {
   }
 
   return result[0];
+}
+
+/**
+ * Bring a drone that already exists elsewhere onto this Hub: pull mode at its
+ * tailnet host, with the drone's OWN API key (the one in its Pi's .env, which
+ * HubLink checks). The imported key becomes the newest active key, so the pull
+ * subscriber presents it.
+ */
+export async function importExistingDrone(input: {
+  droneId: string; name?: string | null; tailnetHost: string; streamPort: number; apiKey: string;
+}): Promise<{ drone: typeof drones.$inferSelect; created: boolean }> {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+
+  const existingKey = await db.select().from(apiKeys).where(eq(apiKeys.key, input.apiKey)).limit(1);
+  if (existingKey.length > 0 && existingKey[0].droneId !== input.droneId) {
+    throw new Error(`That API key is already registered to drone "${existingKey[0].droneId}" on this Hub`);
+  }
+
+  const before = await getDroneByDroneId(input.droneId);
+  await db.insert(drones).values({
+    droneId: input.droneId,
+    name: input.name || null,
+    ingestMode: "pull",
+    tailnetHost: input.tailnetHost,
+    streamPort: input.streamPort,
+    isActive: true,
+  }).onConflictDoUpdate({
+    target: drones.droneId,
+    set: { ingestMode: "pull", tailnetHost: input.tailnetHost, streamPort: input.streamPort, isActive: true },
+  });
+
+  if (existingKey.length > 0) {
+    // Same drone, same key: make sure it is active and the one presented.
+    await db.update(apiKeys).set({ isActive: true, createdAt: new Date() }).where(eq(apiKeys.id, existingKey[0].id));
+  } else {
+    await db.insert(apiKeys).values({
+      key: input.apiKey,
+      droneId: input.droneId,
+      description: "Imported: the drone's own key (HubLink)",
+      isActive: true,
+    });
+  }
+
+  const drone = await getDroneByDroneId(input.droneId);
+  if (!drone) throw new Error("Failed to save the drone");
+  return { drone, created: !before };
 }
 
 // API key management

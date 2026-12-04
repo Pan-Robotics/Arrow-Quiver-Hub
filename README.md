@@ -90,6 +90,11 @@ Real-time 2D LiDAR point clouds, with a polar canvas view and a 3D WebGL view. I
   - Take or release the single-writer control lease.
   - Send typed payload commands.
   - View the drone's capability manifest.
+- **Existing drones (multi-Hub):**
+  - **Add Existing Drone** brings a drone that's already installed for another Hub onto this one, so several Hubs can watch it and take turns holding control.
+  - The drone can come from the drones discovered among this machine's tailnet peers, from a share code, or from details entered by hand.
+  - It uses the drone's own API key, and the drone checks that key before anything is saved.
+  - **Share Drone** produces the share code (it contains the key).
 
 ### App Store, App Builder and custom apps
 Build data-pipeline apps without changing the core code, in four steps:
@@ -313,6 +318,7 @@ Outside the bench, a drone has its own 4G or Wi-Fi uplink, so the Hub and the dr
 - **Pull mode.** The drone runs HubLink on `:8765`, and Hubs dial into it. Many Hubs can watch one drone, but exactly one holds the control lease that allows commands.
 - **Drone to Hub.** The drone reaches the Hub only for jobs, log uploads and camera registration, at the Hub's tailnet address. The Hub detects that address and puts it in the install command. `PUBLIC_BASE_URL` overrides it.
 - **Registration.** On a Pi with a tailnet identity, the installer defaults to pull mode and registers the drone with the Hub itself. `--push` keeps classic push mode for same-network setups.
+- **Several Hubs, one drone.** A second Hub adds a drone that's already in service with **Add Existing Drone**: it picks the drone from the tailnet, or uses a share code from the first Hub. The second Hub then watches the drone and can take the control lease. Missions, FC logs, firmware, file jobs and the camera stream stay with the Hub the drone was installed against (its `HUB_URL`).
 - **Shared nodes.** If the drone belongs to a different tailnet that is *shared* with yours, sharing is one-way. The Hub's machine must also be shared back to the drone's tailnet. Use the Hub's tailnet IP in `--hub-url`, because MagicDNS names of shared-in machines don't resolve on the receiving side.
 
 Design: [Tailscale_Network_Architecture.md](docs/architecture/Tailscale_Network_Architecture.md). Wire protocol: [Quiver_Drone_Stream_Protocol.md](docs/architecture/Quiver_Drone_Stream_Protocol.md).
@@ -397,7 +403,7 @@ Design: [Tailscale_Network_Architecture.md](docs/architecture/Tailscale_Network_
 | `auth` | `me` (always the single local operator) |
 | `telemetry` | `ingest`, `getRecentTelemetry` |
 | `pointcloud` | `ingest`, `getDrones`, `getRecentScans`, `getStats` |
-| `drones` | `list`, `register`, `update`, `delete`, `testConnection`, `getApiKeys`, `generateApiKey`, `revokeApiKey`, `reactivateApiKey`, `deleteApiKey`, `updateApiKeyDescription`, `setConnection`, `controlStatus`, `capabilities`, `acquireControl`, `releaseControl`, `sendCommand` |
+| `drones` | `list`, `register`, `update`, `delete`, `testConnection`, `getApiKeys`, `generateApiKey`, `revokeApiKey`, `reactivateApiKey`, `deleteApiKey`, `updateApiKeyDescription`, `setConnection`, `controlStatus`, `capabilities`, `acquireControl`, `releaseControl`, `sendCommand`, `discover`, `importExisting`, `shareCode` |
 | `droneJobs` | `createJob`, `getAllJobs`, `getPendingJobs`, `acknowledgeJob`, `completeJob`, `uploadFile`, `getFile`, `getFiles`, `deleteFile` |
 | `missions` | `list`, `get`, `create`, `save`, `delete`, `duplicate`, `setStatus`, `upload`, `arm`, `start`, `pause`, `rtl`, `jobs`, `templates`, `saveTemplate`, `deleteTemplate` |
 | `flightLogs` | `list`, `getById`, `upload`, `update`, `delete`, `uploadNotes`, `uploadMedia`, `downloadBinary` |

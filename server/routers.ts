@@ -13,6 +13,8 @@ import {
   upsertDrone,
   getDroneByDroneId,
   getAllDrones,
+  getActiveApiKeyForDrone,
+  importExistingDrone,
   insertScan,
   getRecentScans,
   getScanStats,
@@ -40,6 +42,10 @@ import type { PointCloudMessage, TelemetryMessage } from "./websocket";
 import { executeParser, validateParserCode } from "./parserExecutor";
 import { extractSchema } from "./schemaExtractor";
 import { missionsRouter } from "./missionsRouter";
+import {
+  DEFAULT_STREAM_PORT, decodeShareCode, discoverTailnetDrones, encodeShareCode, isValidDroneId,
+  tailnetIpFor, verifyExistingDrone,
+} from "./droneDiscovery";
 import { createCustomApp, getAllCustomApps, getCustomAppByAppId, installAppForUser, uninstallAppForUser, getUserInstalledApps, updateCustomApp, createAppVersion, getAppVersions, getAppVersion, rollbackAppToVersion, deleteCustomApp } from "./customAppDb";
 import { createDroneJob, getPendingJobsForDrone, acknowledgeJob, completeJob, getAllJobsForDrone, getJobById, createDroneFile, getDroneFile, getDroneFiles, deleteDroneFile } from "./droneJobsDb";
 import {
@@ -791,6 +797,79 @@ export const appRouter = router({
         // Bring the live outbound subscriber in line with the new settings.
         await reconcileDroneSubscribers();
         return { drone };
+      }),
+
+    // ── Existing drones (multi-Hub) ──
+    // A drone in pull mode can be watched by many Hubs. These bring one that
+    // already exists (installed against another Hub) onto this Hub, using the
+    // drone's own API key, which HubLink checks.
+
+    // HubLink drones among this machine's tailnet peers.
+    discover: protectedProcedure
+      .input(z.object({ port: z.number().int().min(1).max(65535).optional() }).optional())
+      .query(async ({ input }) => {
+        const found = await discoverTailnetDrones({ port: input?.port ?? DEFAULT_STREAM_PORT });
+        const known = new Map((await getAllDrones()).map(d => [d.droneId, d]));
+        return {
+          drones: found.map(d => ({
+            ...d,
+            registered: known.has(d.droneId),
+            registeredMode: known.get(d.droneId)?.ingestMode ?? null,
+          })),
+        };
+      }),
+
+    // Verify the key against the drone's HubLink, then save it in pull mode.
+    importExisting: protectedProcedure
+      .input(z.union([
+        z.object({ shareCode: z.string().min(1), name: z.string().max(100).optional() }),
+        z.object({
+          droneId: z.string().optional(),
+          host: z.string().min(1),
+          ip: z.string().optional(),
+          port: z.number().int().min(1).max(65535).default(DEFAULT_STREAM_PORT),
+          apiKey: z.string().min(8),
+          name: z.string().max(100).optional(),
+        }),
+      ]))
+      .mutation(async ({ input }) => {
+        const share = "shareCode" in input
+          ? decodeShareCode(input.shareCode)
+          : { droneId: input.droneId?.trim() || "", host: input.host.trim(), ip: input.ip ?? null,
+              port: input.port, apiKey: input.apiKey.trim(), name: input.name ?? null };
+        if (share.droneId && !isValidDroneId(share.droneId)) throw new Error("Invalid drone ID");
+        const check = await verifyExistingDrone({
+          hosts: [share.host, share.ip ?? ""], port: share.port, apiKey: share.apiKey,
+          droneId: share.droneId || undefined,
+        });
+        if (!check.ok) throw new Error(check.error);
+        const { drone, created } = await importExistingDrone({
+          droneId: check.droneId,
+          name: input.name || share.name || null,
+          tailnetHost: check.host,
+          streamPort: share.port,
+          apiKey: share.apiKey,
+        });
+        await reconcileDroneSubscribers();
+        return { drone, created };
+      }),
+
+    // A code another Hub can paste to add this drone (carries the API key).
+    shareCode: protectedProcedure
+      .input(z.object({ droneId: z.string() }))
+      .query(async ({ input }) => {
+        const drone = await getDroneByDroneId(input.droneId);
+        if (!drone) throw new Error("Drone not found");
+        if (drone.ingestMode !== "pull" || !drone.tailnetHost) {
+          throw new Error("Only a pull-mode drone with a tailnet host can be shared: other Hubs reach it through HubLink");
+        }
+        const apiKey = await getActiveApiKeyForDrone(drone.droneId);
+        if (!apiKey) throw new Error("This drone has no active API key");
+        const code = encodeShareCode({
+          droneId: drone.droneId, name: drone.name, host: drone.tailnetHost,
+          ip: tailnetIpFor(drone.tailnetHost), port: drone.streamPort, apiKey,
+        });
+        return { code, droneId: drone.droneId, host: drone.tailnetHost, port: drone.streamPort };
       }),
 
     // ── Control lease (Tailscale Phase B2, pull-mode drones) ──
