@@ -3,7 +3,6 @@ import * as fs from "fs";
 import * as path from "path";
 
 const hookPath = path.resolve(__dirname, "../client/src/hooks/useDroneSelection.ts");
-const lidarPath = path.resolve(__dirname, "../client/src/components/apps/LidarApp.tsx");
 const telemetryPath = path.resolve(__dirname, "../client/src/components/apps/TelemetryApp.tsx");
 const cameraPath = path.resolve(__dirname, "../client/src/components/apps/CameraFeedApp.tsx");
 
@@ -71,13 +70,8 @@ describe("useDroneSelection hook (per-app persistence)", () => {
 });
 
 describe("Each app passes a unique appId", () => {
-  const lidar = fs.readFileSync(lidarPath, "utf-8");
   const telemetry = fs.readFileSync(telemetryPath, "utf-8");
   const camera = fs.readFileSync(cameraPath, "utf-8");
-
-  it("LidarApp passes 'lidar' as appId", () => {
-    expect(lidar).toContain('useDroneSelection("lidar")');
-  });
 
   it("TelemetryApp passes 'telemetry' as appId", () => {
     expect(telemetry).toContain('useDroneSelection("telemetry")');
@@ -87,35 +81,16 @@ describe("Each app passes a unique appId", () => {
     expect(camera).toContain('useDroneSelection("camera")');
   });
 
-  it("all three appIds are distinct", () => {
-    const lidarMatch = lidar.match(/useDroneSelection\("([^"]+)"\)/);
+  it("the appIds are distinct", () => {
     const telemetryMatch = telemetry.match(/useDroneSelection\("([^"]+)"\)/);
     const cameraMatch = camera.match(/useDroneSelection\("([^"]+)"\)/);
 
-    expect(lidarMatch).not.toBeNull();
     expect(telemetryMatch).not.toBeNull();
     expect(cameraMatch).not.toBeNull();
 
-    const ids = [lidarMatch![1], telemetryMatch![1], cameraMatch![1]];
+    const ids = [telemetryMatch![1], cameraMatch![1]];
     const uniqueIds = new Set(ids);
-    expect(uniqueIds.size).toBe(3);
-  });
-});
-
-describe("LidarApp uses shared hook", () => {
-  const source = fs.readFileSync(lidarPath, "utf-8");
-
-  it("imports useDroneSelection", () => {
-    expect(source).toContain("import { useDroneSelection }");
-    expect(source).toContain("@/hooks/useDroneSelection");
-  });
-
-  it("does NOT import trpc directly for drone fetching", () => {
-    expect(source).not.toContain("import { trpc }");
-  });
-
-  it("does NOT have inline drone auto-select useEffect", () => {
-    expect(source).not.toContain("if (drones && drones.length > 0 && !selectedDrone)");
+    expect(uniqueIds.size).toBe(2);
   });
 });
 
@@ -154,11 +129,6 @@ describe("CameraFeedApp uses shared hook", () => {
 });
 
 describe("No app references localStorage directly", () => {
-  it("LidarApp does not use localStorage", () => {
-    const source = fs.readFileSync(lidarPath, "utf-8");
-    expect(source).not.toContain("localStorage");
-  });
-
   it("TelemetryApp does not use localStorage", () => {
     const source = fs.readFileSync(telemetryPath, "utf-8");
     expect(source).not.toContain("localStorage");

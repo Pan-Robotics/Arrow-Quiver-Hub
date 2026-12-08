@@ -51,3 +51,50 @@ describe("telemetry_forwarder.py FC battery instance", () => {
     expect(run("")).toEqual({ reported: [100, 100, 100], final: 52.75 });
   });
 });
+
+describe("telemetry_forwarder.py pack voltage (cells 11-14)", () => {
+  it("sums BATTERY_STATUS voltages and voltages_ext, which MAVSDK leaves out", () => {
+    const result = spawnSync("python3", ["-c", `
+import asyncio, json, struct, types
+import telemetry_forwarder as tf
+
+def status(bid, cells, ext=(0, 0, 0, 0)):
+    p = bytearray(struct.pack('<iih10HhBBBb', 0, 0, 0, *cells, 0, bid, 0, 0, 60))
+    p += struct.pack('<iB4HBI', 0, 0, *ext, 0, 0)
+    while p and p[-1] == 0:
+        p.pop()                                   # MAVLink 2 trims trailing zeros
+    return b'\\xFD' + bytes([len(p), 0, 0, 0, 1, 1, 147, 0, 0]) + bytes(p) + b'\\x00\\x00'
+
+fourteen = status(0, [3720] * 10, [3720] * 4)    # 14S, the Houston pack
+pack_total = status(1, [52100] + [0xFFFF] * 9)   # no cell data: total in the first entry
+print(json.dumps([tf.battery_status_pack_voltage(tf.mavlink_frames(f)[0][1]) for f in (fourteen, pack_total)]))
+print(json.dumps([tf.router_udp_address('udpout://127.0.0.1:14550'), tf.router_udp_address('tcp://192.168.144.51:5760')]))
+
+NS = types.SimpleNamespace
+class Telemetry:
+    async def battery(self):
+        yield NS(id=0, voltage_v=37.2, remaining_percent=60.0)
+
+async def main():
+    behind_router = tf.TelemetryForwarder(web_server_url='http://127.0.0.1:9', api_key='k', drone_id='d', mavlink_url='udpout://127.0.0.1:14550')
+    behind_router.battery_status.feed(fourteen)
+    await behind_router.collect_battery_fc(NS(telemetry=Telemetry()))
+    direct = tf.TelemetryForwarder(web_server_url='http://127.0.0.1:9', api_key='k', drone_id='d', mavlink_url='tcp://192.168.144.51:5760')
+    await direct.collect_battery_fc(NS(telemetry=Telemetry()))
+    print(json.dumps([behind_router.telemetry_data['battery_fc']['voltage_v'], direct.battery_status, direct.telemetry_data['battery_fc']['voltage_v']]))
+asyncio.run(main())
+`], {
+      cwd: companionDirectory,
+      encoding: "utf8",
+      timeout: 20_000,
+      env: { ...process.env, QUIVER_ENV_FILE: path.join(companionDirectory, "companion-config.example") },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const lines = result.stdout.trim().split(/\r?\n/);
+    expect(lines.slice(-3)).toEqual([
+      "[[0, 52.08], [1, 52.1]]",
+      '[["127.0.0.1", 14550], null]',
+      "[52.08, null, 37.2]",
+    ]);
+  });
+});

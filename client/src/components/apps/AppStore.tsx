@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Package, Download, Star, TrendingUp, Plus, Sparkles, Camera, ScrollText, Map, BarChart3 } from "lucide-react";
+import { Package, Download, Star, TrendingUp, Plus, Sparkles, Camera, ScrollText, Map, BarChart3, Radio, Info } from "lucide-react";
 import AppBuilder from "./AppBuilder";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
@@ -36,7 +36,26 @@ export default function AppStore({ onInstallApp, onManageApps, editingAppId, onC
   const { data: customApps, isLoading } = trpc.appBuilder.listApps.useQuery({ publishedOnly: true });
   const { data: installedApps } = trpc.appBuilder.getUserApps.useQuery();
   const installAppMutation = trpc.appBuilder.installApp.useMutation();
+  const { data: exampleApps } = trpc.appBuilder.listExampleApps.useQuery();
+  const installExampleMutation = trpc.appBuilder.installExampleApp.useMutation();
   const utils = trpc.useUtils();
+  const exampleIds = new Set((exampleApps || []).map(app => app.appId));
+  // Examples have their own section; once installed they are custom apps too.
+  const userCustomApps = (customApps || []).filter(app => !exampleIds.has(app.appId));
+
+  const handleInstallExample = async (appId: string, appName: string) => {
+    try {
+      await installExampleMutation.mutateAsync({ appId });
+      toast.success(`"${appName}" installed. Open it from the app bar, or edit it under Manage Apps.`);
+      utils.appBuilder.getUserApps.invalidate();
+      utils.appBuilder.listApps.invalidate();
+      utils.appBuilder.listExampleApps.invalidate();
+      onInstallApp?.(appId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown error";
+      toast.error(`Failed to install: ${message}`);
+    }
+  };
 
   const handleInstallApp = async (appId: string, appName: string) => {
     try {
@@ -131,15 +150,15 @@ export default function AppStore({ onInstallApp, onManageApps, editingAppId, onC
       {/* Store Content */}
       <div className="flex-1 p-6 overflow-auto">
         {/* Custom Apps Section */}
-        {customApps && customApps.length > 0 && (
+        {userCustomApps.length > 0 && (
           <div className="mb-8">
             <div className="flex items-center gap-2 mb-4">
               <Sparkles className="text-primary" size={20} />
               <h3 className="text-lg font-semibold">Custom Apps</h3>
-              <Badge variant="secondary" className="ml-2">{customApps.length}</Badge>
+              <Badge variant="secondary" className="ml-2">{userCustomApps.length}</Badge>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {customApps.map((app) => (
+              {userCustomApps.map((app) => (
                 <Card key={app.id} className="p-6 hover:shadow-lg transition-shadow border-primary/30">
                   <div className="flex items-start gap-4">
                     <div className="p-3 bg-primary/10 rounded-lg">
@@ -170,6 +189,55 @@ export default function AppStore({ onInstallApp, onManageApps, editingAppId, onC
                   </div>
                 </Card>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* Example Apps Section: complete App Builder apps, installed as editable custom apps */}
+        {exampleApps && exampleApps.length > 0 && (
+          <div className="mb-8">
+            <div className="flex items-center gap-2 mb-1">
+              <h3 className="text-lg font-semibold">Example Apps</h3>
+              <Badge variant="secondary" className="ml-2">{exampleApps.length}</Badge>
+            </div>
+            <p className="text-sm text-muted-foreground mb-4">
+              Ready-made custom apps. Installing one adds it to your custom apps, where you can open it in the App Builder and adapt it.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {exampleApps.map((app) => {
+                const installed = isAppInstalled(app.appId);
+                return (
+                  <Card key={app.appId} className="p-6 hover:shadow-lg transition-shadow">
+                    <div className="flex items-start gap-4">
+                      <div className="p-3 bg-primary/10 rounded-lg">
+                        <Radio className="text-primary" size={24} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 mb-1">
+                          <h3 className="font-semibold truncate">{app.name}</h3>
+                          <Badge variant="outline" className="text-xs">Example</Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground mb-3">Custom App</p>
+                        <p className="text-sm text-muted-foreground mb-3 line-clamp-3">{app.description}</p>
+                        <p className="text-xs text-muted-foreground mb-4 flex gap-1">
+                          <Info size={12} className="mt-0.5 shrink-0" />
+                          <span>{app.requires}</span>
+                        </p>
+                        <Button
+                          size="sm"
+                          variant={installed ? "outline" : "default"}
+                          className="w-full"
+                          onClick={() => handleInstallExample(app.appId, app.name)}
+                          disabled={installed || installExampleMutation.isPending}
+                        >
+                          <Download size={14} className="mr-2" />
+                          {installed ? "Installed" : "Install"}
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
             </div>
           </div>
         )}

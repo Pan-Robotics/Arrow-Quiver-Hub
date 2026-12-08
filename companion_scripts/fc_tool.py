@@ -16,6 +16,14 @@ competes with the running services for the FC link.
     python3 fc_tool.py scripts                       list /APM/scripts on the FC SD card
     python3 fc_tool.py upload-script FILE.lua        copy a Lua script to /APM/scripts, verify, restart scripting
     python3 fc_tool.py basic-id UA_TYPE ID_TYPE ID   send the Remote ID BasicID (normally the GCS's job)
+    python3 fc_tool.py bench-start                   before a props-off session: note hover thrust, pause hover learning
+    python3 fc_tool.py bench-end                     after it: put hover thrust and hover learning back
+
+Props-off arming spins nothing, so with MOT_HOVER_LEARN=2 the FC "learns" and
+saves a hover throttle at its ceiling (seen: 0.6875 against a flight value near
+0.29); the next real flight then starts badly tuned. bench-start records
+MOT_THST_HOVER and MOT_HOVER_LEARN in ~/fc-param-backups/bench-session.json and
+sets MOT_HOVER_LEARN=0; bench-end restores both and reports any drift.
 
 Writes (set, restore, reboot, scripts-restart, upload-script) refuse while the
 vehicle is armed. Parameter writes are saved by ArduPilot immediately; some
@@ -57,6 +65,8 @@ CRC_EXTRA = {76: 152, 12900: 114}
 MSG_COMMAND_LONG, MSG_COMMAND_ACK, MSG_STATUSTEXT, MSG_BASIC_ID = 76, 77, 253, 12900
 MAV_CMD_RUN_PREARM_CHECKS, MAV_CMD_SCRIPTING = 401, 42701
 SCRIPTING_CMD_STOP_AND_RESTART = 3
+BENCH_PARAMS = ("MOT_HOVER_LEARN", "MOT_THST_HOVER")
+BENCH_SESSION = DEFAULT_BACKUP_DIR / "bench-session.json"
 MAV_RESULT = {0: "accepted", 1: "temporarily rejected", 2: "denied", 3: "unsupported", 4: "failed", 5: "in progress"}
 
 
@@ -271,6 +281,43 @@ async def cmd_scripts(drone):
         print(name)
 
 
+async def cmd_bench_start(drone, path=BENCH_SESSION):
+    await require_disarmed(drone)
+    path = Path(path)
+    if path.exists():
+        opened = json.loads(path.read_text(encoding="utf-8")).get("started", "?")
+        raise SystemExit(f"A bench session is already open (since {opened}); run bench-end first.")
+    saved = {name: await get_param(drone, name) for name in BENCH_PARAMS}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "params": saved}, indent=1) + "\n",
+                    encoding="utf-8")
+    print(f"Bench session opened; saved {', '.join(f'{k}={v}' for k, v in saved.items())} to {path}")
+    if saved["MOT_HOVER_LEARN"] != 0:
+        await set_param(drone, "MOT_HOVER_LEARN", 0)
+        print(f"MOT_HOVER_LEARN: {saved['MOT_HOVER_LEARN']} -> {await get_param(drone, 'MOT_HOVER_LEARN')} "
+              "(paused for the bench; bench-end puts it back)")
+
+
+async def cmd_bench_end(drone, path=BENCH_SESSION):
+    await require_disarmed(drone)
+    path = Path(path)
+    if not path.exists():
+        raise SystemExit(f"No open bench session ({path} not found).")
+    saved = json.loads(path.read_text(encoding="utf-8"))["params"]
+    hover_now = await get_param(drone, "MOT_THST_HOVER")
+    if abs(float(hover_now) - float(saved["MOT_THST_HOVER"])) > 1e-4:
+        print(f"MOT_THST_HOVER drifted during the session: {saved['MOT_THST_HOVER']} -> {hover_now}; restoring")
+        await set_param(drone, "MOT_THST_HOVER", float(saved["MOT_THST_HOVER"]))
+    for name in BENCH_PARAMS:
+        value = saved[name]
+        value = float(value) if name == "MOT_THST_HOVER" else int(value)
+        if await get_param(drone, name) != value:
+            await set_param(drone, name, value)
+        print(f"{name} = {await get_param(drone, name)} (as before the session)")
+    path.unlink()
+    print("Bench session closed. Check for a leftover mission, fence or rally points before flight.")
+
+
 def raw_scripts_restart():
     result, _ = RawLink(3).command(MAV_CMD_SCRIPTING, SCRIPTING_CMD_STOP_AND_RESTART)
     print("Scripting restart:", MAV_RESULT.get(result, "no reply"))
@@ -318,6 +365,10 @@ async def run_mavsdk(args):
     elif args.command == "scripts-restart":
         await require_disarmed(drone)
         raw_scripts_restart()
+    elif args.command == "bench-start":
+        await cmd_bench_start(drone)
+    elif args.command == "bench-end":
+        await cmd_bench_end(drone)
 
 
 def main(argv=None):
@@ -334,6 +385,8 @@ def main(argv=None):
     p = sub.add_parser("upload-script", help="copy a Lua script to /APM/scripts"); p.add_argument("file")
     p = sub.add_parser("basic-id", help="send the Remote ID BasicID")
     p.add_argument("ua_type", type=int); p.add_argument("id_type", type=int); p.add_argument("uas_id")
+    sub.add_parser("bench-start", help="before a props-off session: save hover thrust, pause hover learning")
+    sub.add_parser("bench-end", help="after a props-off session: restore hover thrust and hover learning")
     args = parser.parse_args(argv)
 
     if args.command == "prearm":

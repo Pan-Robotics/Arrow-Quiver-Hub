@@ -35,6 +35,18 @@ Configuration (shared INSTALL_DIR/.env via companion_config):
     MAVLINK_ROUTER_LISTEN     UDP address the services use (default
                               127.0.0.1:14550). 0.0.0.0:14550 also serves a
                               ground station on the drone subnet.
+    MAVLINK_ROUTER_TCP_SERVER TCP server for ground stations such as Mission
+                              Planner (default auto:5760). The FC's own TCP
+                              port takes only a couple of clients and the
+                              router holds one, so a GCS connects here instead.
+                              auto:PORT binds the Pi's own address on the FC's
+                              subnet (TCP FC links only), so the port is not
+                              offered on Wi-Fi or the tailnet; HOST:PORT binds
+                              an explicit address (0.0.0.0 for every
+                              interface); off disables it. A TCP ground
+                              station is one more client: it gets every FC
+                              frame plus the replies addressed to its system
+                              ID, and its frames go to the FC.
 
 Usage:
     python3 mavlink_router.py            # run as the service
@@ -62,6 +74,9 @@ except (OSError, ValueError):
 logger = logging.getLogger("mavlink_router")
 
 DEFAULT_LISTEN = "127.0.0.1:14550"
+DEFAULT_TCP_SERVER = "auto:5760"
+TCP_RETRY_SECONDS = 10.0
+TCP_MAX_BACKLOG = 256 * 1024   # bytes queued to a slow ground station before frames are dropped
 CLIENT_TIMEOUT = 15.0
 STATS_INTERVAL = 60.0
 MAX_BUFFER = 64 * 1024
@@ -188,6 +203,33 @@ def parse_upstream(address: str) -> Dict[str, object]:
     raise ValueError(f"unsupported upstream scheme {scheme!r} (tcp://, tcpout:// or serial://)")
 
 
+def parse_tcp_server(text: str) -> Optional[Tuple[str, int]]:
+    """MAVLINK_ROUTER_TCP_SERVER -> (host, port); host 'auto' = the Pi's address
+    toward the FC. None when disabled."""
+    text = (text or "").strip()
+    if text.lower() in ("off", "none", "no", "false", "0", "disabled"):
+        return None
+    return parse_host_port(text, "MAVLINK_ROUTER_TCP_SERVER")
+
+
+def local_address_toward(host: str) -> Optional[str]:
+    """The Pi's own IPv4 address on the FC's subnet (same /24), or None while
+    that interface is down (the route would then leave through Wi-Fi or the
+    default gateway, which is not where a ground station should be offered)."""
+    import socket
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect((host, 9))   # no packet is sent; this only picks the route
+        local = probe.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        probe.close()
+    if local.split(".")[:3] != host.split(".")[:3]:
+        return None
+    return local
+
+
 def is_router_address(address: str, listen: Tuple[str, int]) -> bool:
     """True when a service link already points at this router."""
     _, _, rest = (address or "").partition("://")
@@ -213,9 +255,14 @@ class ClientEndpoint(asyncio.DatagramProtocol):
 
 class Router:
     def __init__(self, upstream: Dict[str, object], listen: Tuple[str, int],
-                 client_timeout: float = CLIENT_TIMEOUT, clock=time.monotonic) -> None:
+                 client_timeout: float = CLIENT_TIMEOUT, clock=time.monotonic,
+                 tcp_server: Optional[Tuple[str, int]] = None) -> None:
         self.upstream = upstream
         self.listen = listen
+        self.tcp_server = tcp_server
+        # TCP ground stations: client address ("tcp:HOST", PORT) -> stream writer.
+        # They stay clients while connected; silence does not expire them.
+        self.tcp_writers: Dict[Tuple, object] = {}
         self.client_timeout = client_timeout
         self.clock = clock
         self.clients: Dict[Tuple, float] = {}
@@ -225,6 +272,7 @@ class Router:
         # next ack for a command belongs to its oldest unanswered sender.
         self.pending_commands: Dict[int, List[Tuple[Tuple, float]]] = {}
         self.udp: Optional[asyncio.DatagramTransport] = None
+        self.tcp_bound: Optional[Tuple[str, int]] = None
         self.write_upstream = None  # callable(bytes) while the FC link is up
         self.splitter = FrameSplitter()
         self.stats = {"fc_frames": 0, "targeted": 0, "client_datagrams": 0, "dropped_no_fc": 0}
@@ -258,7 +306,7 @@ class Router:
             return
         self.stats["fc_frames"] += len(frames)
         self.prune()
-        if self.udp is None:
+        if self.udp is None and not self.tcp_writers:
             return
         everyone = list(self.clients)
         for frame in frames:
@@ -274,10 +322,21 @@ class Router:
                 recipients = addressed
                 self.stats["targeted"] += 1
             for addr in recipients:
-                try:
-                    self.udp.sendto(frame, addr)
-                except Exception as exc:
-                    logger.debug("Send to %s failed: %s", addr, exc)
+                self.send_to(addr, frame)
+
+    def send_to(self, addr, frame: bytes) -> None:
+        writer = self.tcp_writers.get(addr)
+        try:
+            if writer is not None:
+                transport = getattr(writer, "transport", None)
+                if transport is not None and transport.get_write_buffer_size() > TCP_MAX_BACKLOG:
+                    self.stats["tcp_dropped"] = self.stats.get("tcp_dropped", 0) + 1
+                    return  # the ground station is not reading; drop rather than buffer without limit
+                writer.write(frame)
+            elif self.udp is not None:
+                self.udp.sendto(frame, addr)
+        except Exception as exc:
+            logger.debug("Send to %s failed: %s", addr, exc)
 
     def waiting_for(self, command: int, consume: bool = True) -> List[Tuple]:
         """The oldest live client still waiting on this command (sent within
@@ -299,10 +358,86 @@ class Router:
     def prune(self) -> None:
         now = self.clock()
         for addr, seen in list(self.clients.items()):
+            if addr in self.tcp_writers:
+                continue
             if now - seen > self.client_timeout:
                 del self.clients[addr]
                 self.client_sysids.pop(addr, None)
                 logger.info("Client left: %s:%s (silent %.0fs; %d active)", addr[0], addr[1], now - seen, len(self.clients))
+
+    # TCP ground stations
+    async def handle_tcp_client(self, reader, writer) -> None:
+        peer = writer.get_extra_info("peername") or ("?", 0)
+        addr = (f"tcp:{peer[0]}", peer[1])
+        self.tcp_writers[addr] = writer
+        self.clients[addr] = self.clock()
+        logger.info("Ground station connected over TCP: %s:%s (%d active clients)", peer[0], peer[1], len(self.clients))
+        splitter = FrameSplitter()
+        try:
+            while not self.stopping.is_set():
+                data = await reader.read(4096)
+                if not data:
+                    break
+                frames = splitter.feed(data)
+                if frames:
+                    self.from_client(b"".join(frames), addr)
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            self.tcp_writers.pop(addr, None)
+            self.clients.pop(addr, None)
+            self.client_sysids.pop(addr, None)
+            writer.close()
+            logger.info("Ground station disconnected: %s:%s", peer[0], peer[1])
+
+    def tcp_bind_address(self) -> Optional[Tuple[str, int]]:
+        if self.tcp_server is None:
+            return None
+        host, port = self.tcp_server
+        if host.lower() != "auto":
+            return host, port
+        if self.upstream.get("kind") != "tcp":
+            return None
+        local = local_address_toward(str(self.upstream["host"]))
+        return (local, port) if local else None
+
+    async def tcp_server_loop(self) -> None:
+        """Serve ground stations over TCP; retry while the FC subnet is down or
+        the port is taken, without affecting the services."""
+        if self.tcp_server is None:
+            return
+        if self.tcp_server[0].lower() == "auto" and self.upstream.get("kind") != "tcp":
+            logger.info("TCP ground-station server off: auto needs a TCP FC link (set MAVLINK_ROUTER_TCP_SERVER=HOST:PORT)")
+            return
+        warned = False
+        while not self.stopping.is_set():
+            bind = self.tcp_bind_address()
+            server = None
+            if bind is None:
+                if not warned:
+                    logger.warning("TCP ground-station server waiting: no local address on the FC's subnet yet")
+                    warned = True
+            else:
+                try:
+                    server = await asyncio.start_server(self.handle_tcp_client, bind[0], bind[1])
+                except OSError as exc:
+                    if not warned:
+                        logger.warning("TCP ground-station server cannot bind %s:%d: %s", bind[0], bind[1], exc)
+                        warned = True
+            if server is not None:
+                self.tcp_bound = server.sockets[0].getsockname()[:2]
+                logger.info("Serving ground stations on tcp %s:%d (Mission Planner: TCP, this address)", *self.tcp_bound)
+                try:
+                    await self.stopping.wait()
+                finally:
+                    server.close()
+                    for writer in list(self.tcp_writers.values()):
+                        writer.close()
+                return
+            try:
+                await asyncio.wait_for(self.stopping.wait(), TCP_RETRY_SECONDS)
+            except asyncio.TimeoutError:
+                pass
 
     # upstream links
     async def run_tcp(self) -> None:
@@ -401,8 +536,8 @@ class Router:
             except asyncio.TimeoutError:
                 pass
             self.prune()
-            logger.info("STATUS FC=%s clients=%d systems=%s fc_frames=%d targeted=%d client_datagrams=%d dropped_no_fc=%d discarded_bytes=%d",
-                        "up" if self.write_upstream else "down", len(self.clients),
+            logger.info("STATUS FC=%s clients=%d tcp_gcs=%d systems=%s fc_frames=%d targeted=%d client_datagrams=%d dropped_no_fc=%d discarded_bytes=%d",
+                        "up" if self.write_upstream else "down", len(self.clients), len(self.tcp_writers),
                         sorted(set(self.client_sysids.values())), self.stats["fc_frames"], self.stats["targeted"],
                         self.stats["client_datagrams"], self.stats["dropped_no_fc"], self.splitter.discarded)
 
@@ -411,7 +546,8 @@ class Router:
         await loop.create_datagram_endpoint(lambda: ClientEndpoint(self), local_addr=self.listen)
         logger.info("Serving MAVLink clients on udp %s:%d (services connect with udpout://%s:%d)",
                     self.listen[0], self.listen[1], "127.0.0.1" if self.listen[0] == "0.0.0.0" else self.listen[0], self.listen[1])
-        tasks = [asyncio.ensure_future(self.upstream_loop()), asyncio.ensure_future(self.stats_loop())]
+        tasks = [asyncio.ensure_future(self.upstream_loop()), asyncio.ensure_future(self.stats_loop()),
+                 asyncio.ensure_future(self.tcp_server_loop())]
         try:
             await self.stopping.wait()
         finally:
@@ -422,12 +558,15 @@ class Router:
                 self.udp.close()
 
 
-def settings(args) -> Tuple[Dict[str, object], Tuple[str, int]]:
+def settings(args) -> Tuple[Dict[str, object], Tuple[str, int], Optional[Tuple[str, int]]]:
     upstream = parse_upstream(args.upstream)
     listen = parse_host_port(args.listen or DEFAULT_LISTEN, "MAVLINK_ROUTER_LISTEN")
     if upstream["kind"] == "tcp" and is_router_address(args.upstream, listen):
         raise ValueError("MAVLINK_ROUTER_UPSTREAM points at the router itself; set it to the FC link")
-    return upstream, listen
+    tcp_server = parse_tcp_server(getattr(args, "tcp_server", None) or DEFAULT_TCP_SERVER)
+    if tcp_server and upstream["kind"] == "tcp" and tcp_server == (str(upstream["host"]), upstream["port"]):
+        raise ValueError("MAVLINK_ROUTER_TCP_SERVER is the FC's own address; use auto or the Pi's address")
+    return upstream, listen, tcp_server
 
 
 def main(argv=None) -> int:
@@ -436,6 +575,8 @@ def main(argv=None) -> int:
                         help="FC link: tcp://HOST:PORT or serial:///dev/ttyX:BAUD (default: MAVLINK_ROUTER_UPSTREAM)")
     parser.add_argument("--listen", default=CONFIG.get("MAVLINK_ROUTER_LISTEN", "") or DEFAULT_LISTEN,
                         help="UDP HOST:PORT for local clients (default: MAVLINK_ROUTER_LISTEN or 127.0.0.1:14550)")
+    parser.add_argument("--tcp-server", default=CONFIG.get("MAVLINK_ROUTER_TCP_SERVER") or None,
+                        help="TCP server for ground stations: auto:PORT, HOST:PORT or off (default: MAVLINK_ROUTER_TCP_SERVER or auto:5760)")
     parser.add_argument("--check", action="store_true", help="validate the configuration and exit")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -443,15 +584,16 @@ def main(argv=None) -> int:
         print("CHECK FAIL: the companion configuration could not be loaded", file=sys.stderr)
         return 2
     try:
-        upstream, listen = settings(args)
+        upstream, listen, tcp_server = settings(args)
     except ValueError as exc:
         print(f"CHECK FAIL: {exc}", file=sys.stderr)
         return 2
     link = f"tcp {upstream['host']}:{upstream['port']}" if upstream["kind"] == "tcp" else f"serial {upstream['device']} @ {upstream['baud']}"
     if args.check:
-        print(f"CHECK PASS: MAVLink router ready (FC {link}, clients on udp {listen[0]}:{listen[1]}); offline only")
+        gcs = f"tcp {tcp_server[0]}:{tcp_server[1]}" if tcp_server else "off"
+        print(f"CHECK PASS: MAVLink router ready (FC {link}, clients on udp {listen[0]}:{listen[1]}, ground stations {gcs}); offline only")
         return 0
-    router = Router(upstream, listen)
+    router = Router(upstream, listen, tcp_server=tcp_server)
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     for sig in (signal.SIGINT, signal.SIGTERM):

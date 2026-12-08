@@ -46,6 +46,7 @@ import {
   DEFAULT_STREAM_PORT, decodeShareCode, discoverTailnetDrones, encodeShareCode, isValidDroneId,
   tailnetIpFor, verifyExistingDrone,
 } from "./droneDiscovery";
+import { EXAMPLE_APPS, getExampleApp } from "./exampleApps";
 import { createCustomApp, getAllCustomApps, getCustomAppByAppId, installAppForUser, uninstallAppForUser, getUserInstalledApps, updateCustomApp, createAppVersion, getAppVersions, getAppVersion, rollbackAppToVersion, deleteCustomApp } from "./customAppDb";
 import { createDroneJob, getPendingJobsForDrone, acknowledgeJob, completeJob, getAllJobsForDrone, getJobById, createDroneFile, getDroneFile, getDroneFiles, deleteDroneFile } from "./droneJobsDb";
 import {
@@ -489,6 +490,48 @@ export const appRouter = router({
           success: true,
           installedAt: result.installedAt,
         };
+      }),
+
+    // Example custom apps the store can install (see server/exampleApps.ts)
+    listExampleApps: publicProcedure.query(async () => {
+      return Promise.all(EXAMPLE_APPS.map(async (example) => ({
+        appId: example.appId,
+        name: example.name,
+        description: example.description,
+        category: example.category,
+        requires: example.requires,
+        // Present once installed by anyone; it can then be edited like any custom app.
+        exists: Boolean(await getCustomAppByAppId(example.appId)),
+      })));
+    }),
+
+    // Install an example: create it as an ordinary custom app (once), then install it.
+    installExampleApp: protectedProcedure
+      .input(z.object({ appId: z.string() }))
+      .mutation(async ({ input, ctx }) => {
+        const example = getExampleApp(input.appId);
+        if (!example) {
+          throw new Error(`No example app "${input.appId}"`);
+        }
+        // Keep an existing copy: it may have been edited in the App Builder.
+        if (!(await getCustomAppByAppId(example.appId))) {
+          await createCustomApp({
+            appId: example.appId,
+            name: example.name,
+            description: example.description,
+            icon: null,
+            dataSource: example.dataSource,
+            dataSourceConfig: JSON.stringify(example.dataSourceConfig),
+            parserCode: example.parserCode,
+            dataSchema: JSON.stringify(example.dataSchema),
+            uiSchema: JSON.stringify(example.uiSchema),
+            version: "1.0.0",
+            published: "published",
+            creatorId: ctx.user.id,
+          });
+        }
+        const result = await installAppForUser(ctx.user.id, example.appId);
+        return { success: true, appId: example.appId, installedAt: result.installedAt };
       }),
 
     // Uninstall an app for the current user

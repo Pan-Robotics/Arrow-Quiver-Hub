@@ -46,6 +46,11 @@ MISSION_POLL_INTERVAL=1
 # points need the FC port set to MAVLink 2 (NET_Pn_PROTOCOL / SERIALn_PROTOCOL=2).
 MAVLINK_ROUTER_UPSTREAM=
 MAVLINK_ROUTER_LISTEN=127.0.0.1:14550
+# Ground stations (Mission Planner, QGC) connect over TCP here instead of to the
+# FC, whose own TCP port takes only a couple of clients and is held by the router.
+# auto:5760 = the Pi's address on the FC's subnet (not Wi-Fi or the tailnet);
+# HOST:PORT for an explicit address (0.0.0.0 = every interface); off disables it.
+MAVLINK_ROUTER_TCP_SERVER=auto:5760
 # Each service runs its own mavsdk_server: distinct gRPC ports and MAVLink system
 # IDs (defaults shown) keep their calls and command acks apart.
 # TELEMETRY_MAVSDK_PORT=50051
@@ -54,6 +59,8 @@ MAVLINK_ROUTER_LISTEN=127.0.0.1:14550
 # LOGS_OTA_MAVSDK_SYSID=246
 # MISSION_MAVSDK_PORT=50053
 # MISSION_MAVSDK_SYSID=247
+# Raw MAVLink reader in the telemetry forwarder (BATTERY_STATUS cells 11-14).
+# TELEMETRY_RAW_SYSID=250
 MAVLINK_BIND_IP=0.0.0.0
 MAVLINK_UDP_PORT=14540
 # MAVLINK_URL=udpin://MAVLINK_BIND_IP:MAVLINK_UDP_PORT

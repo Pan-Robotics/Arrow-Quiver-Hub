@@ -94,7 +94,12 @@ for bad in ['', 'udp://:14550', 'tcp://nohost', 'serial:///dev/ttyAMA0:12345', '
   it("--check passes with an FC link and fails without one or when pointed at itself", () => {
     const ok = runPython("", { MAVLINK_ROUTER_UPSTREAM: "tcp://192.0.2.5:5760" }, ["--check"]);
     expect(ok.status).toBe(0);
-    expect(ok.stdout).toContain("CHECK PASS: MAVLink router ready (FC tcp 192.0.2.5:5760, clients on udp 127.0.0.1:14550)");
+    expect(ok.stdout).toContain("CHECK PASS: MAVLink router ready (FC tcp 192.0.2.5:5760, clients on udp 127.0.0.1:14550, ground stations tcp auto:5760)");
+    const off = runPython("", { MAVLINK_ROUTER_UPSTREAM: "tcp://192.0.2.5:5760", MAVLINK_ROUTER_TCP_SERVER: "off" }, ["--check"]);
+    expect(off.stdout).toContain("ground stations off");
+    const clash = runPython("", { MAVLINK_ROUTER_UPSTREAM: "tcp://192.0.2.5:5760", MAVLINK_ROUTER_TCP_SERVER: "192.0.2.5:5760" }, ["--check"]);
+    expect(clash.status).toBe(2);
+    expect(clash.stderr).toContain("the FC's own address");
     const missing = runPython("", { MAVLINK_ROUTER_UPSTREAM: "" }, ["--check"]);
     expect(missing.status).toBe(2);
     expect(missing.stderr).toContain("MAVLINK_ROUTER_UPSTREAM is empty");
@@ -248,5 +253,67 @@ asyncio.run(asyncio.wait_for(main(), 15))
     expect(result.stderr).toBe("");
     const lines = result.stdout.trim().split(/\r?\n/);
     expect(lines).toEqual(["clients 2", "fanout [[21, 11], [21, 11]]", "to_fc True"]);
+  });
+});
+
+describe("mavlink_router.py TCP ground stations", () => {
+  it("serves Mission Planner over TCP alongside the UDP services, with its own replies", () => {
+    const result = runPython(`
+import socket
+
+def frame(sysid, msgid, payload):
+    return bytes([0xFD, len(payload), 0, 0, 0, sysid, 1, msgid & 0xFF, (msgid >> 8) & 0xFF, 0]) + bytes(payload) + b'\\x00\\x00'
+
+async def main():
+    to_fc, fc_writers = [], []
+    async def fc(reader, writer):
+        fc_writers.append(writer)
+        while True:
+            data = await reader.read(4096)
+            if not data: break
+            to_fc.append(data)
+    server = await asyncio.start_server(fc, '127.0.0.1', 0)
+    fc_port = server.sockets[0].getsockname()[1]
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); probe.bind(('127.0.0.1', 0))
+    listen_port = probe.getsockname()[1]; probe.close()
+    router = mr.Router({'kind': 'tcp', 'host': '127.0.0.1', 'port': fc_port}, ('127.0.0.1', listen_port), tcp_server=('auto', 0))
+    task = asyncio.ensure_future(router.run())
+    for _ in range(100):
+        if fc_writers and router.write_upstream and router.tcp_bound: break
+        await asyncio.sleep(0.02)
+    print('bound', router.tcp_bound[0])
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); udp.bind(('127.0.0.1', 0)); udp.setblocking(False)
+    udp.sendto(frame(245, 0, [0] * 9), ('127.0.0.1', listen_port))
+    reader, writer = await asyncio.open_connection(*router.tcp_bound)
+    hb = frame(255, 0, [1] * 9)
+    writer.write(hb[:5]); await writer.drain(); await asyncio.sleep(0.05)
+    writer.write(hb[5:]); await writer.drain(); await asyncio.sleep(0.2)
+    print('systems', sorted(router.client_sysids.values()))
+    att = frame(1, 30, [1] * 28)
+    ack255 = frame(1, 77, [0x10, 0x02, 0, 0, 0, 0, 0, 0, 255, 190])
+    ack245 = frame(1, 77, [0x10, 0x02, 0, 0, 0, 0, 0, 0, 245, 190])
+    fc_writers[0].write(att + ack255 + ack245); await fc_writers[0].drain(); await asyncio.sleep(0.3)
+    tcp_got = await asyncio.wait_for(reader.read(4096), 2)
+    udp_got = []
+    while True:
+        try: udp_got.append(udp.recv(4096))
+        except BlockingIOError: break
+    print('tcp', tcp_got == att + ack255, 'udp', udp_got == [att, ack245], 'fc', hb in b''.join(to_fc))
+    writer.close(); await asyncio.sleep(0.2)
+    print('after close', len(router.clients), len(router.tcp_writers))
+    router.stopping.set(); await task
+    server.close()
+
+asyncio.run(asyncio.wait_for(main(), 15))
+print(mr.parse_tcp_server('off'), mr.parse_tcp_server('auto:5760'), mr.local_address_toward('127.0.0.1'))
+`);
+    expect(result.stderr).toBe("");
+    expect(result.stdout.trim().split(/\r?\n/)).toEqual([
+      "bound 127.0.0.1",
+      "systems [245, 255]",
+      "tcp True udp True fc True",
+      "after close 1 0",
+      "None ('auto', 5760) 127.0.0.1",
+    ]);
   });
 });

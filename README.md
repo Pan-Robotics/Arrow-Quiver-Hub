@@ -77,9 +77,6 @@ In-browser ArduPilot DataFlash parser for `.BIN` and `.log` files:
 - **Diagnostics:** companion CPU, memory, disk and temperature gauges, systemd service states and network interfaces.
 - **Remote logs:** live `journalctl` streaming from any companion service.
 
-### RPLidar Terrain Mapping
-Real-time 2D LiDAR point clouds, with a polar canvas view and a 3D WebGL view. It includes a demo mode for use without hardware.
-
 ### Drone Configuration
 - **Drones and keys:** register drones and manage per-drone API keys (generate, revoke, reactivate, describe).
 - **Connection tests:** check each endpoint, with latency.
@@ -102,6 +99,10 @@ Build data-pipeline apps without changing the core code, in four steps:
 2. **Parser:** a Python `parse_payload()` function with an output `SCHEMA`, run in a sandboxed subprocess and tested before saving.
 3. **UI:** drag and drop text, gauge, line chart, bar chart, LED, map, video and 2D/3D point-cloud widgets onto a layout.
 4. **Publish:** save with versioning.
+
+**Example apps.** The App Store's Example Apps section installs ready-made custom apps that you can open in the App Builder and adapt.
+- **RPLidar Terrain Mapping** shows live 2D and 3D views of LiDAR scans posted to `/api/rest/pointcloud/ingest` (or sent as a HubLink `pointcloud` frame), with point counts and average range.
+- It is no longer a fixed app on the app bar, because no Quiver service feeds the point-cloud endpoint by default. On the reference airframe, the S2 LiDAR is wired to the FC for proximity sensing.
 
 Custom apps render live in the sidebar. App Management provides editing, version history and rollback.
 
@@ -138,7 +139,7 @@ flowchart LR
 - **Browser and Hub.** The browser talks to the Hub over tRPC (HTTP) for requests and Socket.IO for live data. The Hub stores everything in an embedded SQLite database and on the local filesystem under `./data/`, and applies its own migrations at startup.
 - **Live data.** In **pull mode** (the default when the drone is on Tailscale), the Hub subscribes to the drone's HubLink service, and the telemetry forwarder posts into HubLink locally. In **push mode** (same-network bench setups), the companion posts to the Hub's REST endpoints directly.
 - **Commands.** The Hub queues jobs: file delivery, log scans and downloads, firmware flashes, and mission upload, arm, start, pause and RTL. Each companion service polls the queue and claims only the job types it handles.
-- **Flight controller.** The MAVLink router holds the single link to the FC and shares it with every MAVSDK service, so the FC's limited MAVLink ports (e.g. ArduPilot's two-client network TCP server) are never a constraint.
+- **Flight controller.** The MAVLink router holds the single link to the FC and shares it with every MAVSDK service, so the FC's limited MAVLink ports (e.g. ArduPilot's two-client network TCP server) are never a constraint. It also serves Mission Planner and other ground stations over TCP on port 5760 of the Pi's drone-subnet address.
 
 ## Quick start
 
@@ -300,7 +301,11 @@ python3 fc_tool.py set AUTO_OPTIONS=2           # full parameter backup first, t
 python3 fc_tool.py restore <backup>.json AUTO_OPTIONS
 python3 fc_tool.py upload-script net_webserver_put.lua   # copy to /APM/scripts, verify, restart scripting
 python3 fc_tool.py reboot
+python3 fc_tool.py bench-start                  # before a props-off session: save hover thrust, pause hover learning
+python3 fc_tool.py bench-end                    # after it: restore both, report any drift
 ```
+
+With `MOT_HOVER_LEARN=2`, a props-off arming session makes the FC learn and save a hover throttle at its ceiling. `bench-start` and `bench-end` keep the flight value safe.
 
 ## Flight controller requirements
 
@@ -339,7 +344,7 @@ Design: [Tailscale_Network_Architecture.md](docs/architecture/Tailscale_Network_
 | Logs & OTA: FC log listing over HTTP, diagnostics | Verified on hardware |
 | Logs & OTA: firmware flash | Implemented; not yet verified on hardware |
 | Flight Analytics | Implemented |
-| RPLidar Terrain Mapping | Implemented (demo mode; no LiDAR on the test aircraft) |
+| RPLidar Terrain Mapping (example custom app) | Implemented; no point-cloud source on the test aircraft |
 | App Store, App Builder, custom apps, versioning | Implemented |
 
 ## Reference
@@ -450,7 +455,7 @@ Jobs go from `pending` to `in_progress` to `completed`, `failed` or `expired`. E
 client/src/
   pages/                Home (app shell), DroneConfig, AppManagement
   components/apps/      Telemetry, CameraFeed, mission/ (Mission Planner), FlightAnalytics,
-                        LogsOta, Lidar, AppStore, AppBuilder, UIBuilder, AppRenderer
+                        LogsOta, AppStore, AppBuilder, UIBuilder, AppRenderer
   components/widgets/   Point-cloud canvases (2D/3D) and chart widgets
 server/
   _core/                Express + tRPC bootstrap, Vite integration, system router

@@ -45,6 +45,7 @@ import time
 import warnings
 from datetime import datetime
 from queue import Empty, Full, Queue
+from urllib.parse import urlsplit
 
 from companion_config import load_environment
 
@@ -108,6 +109,138 @@ UAVCAN_NODE_ID = CONFIG.get('UAVCAN_NODE_ID', '111')
 # ArduPilot BATT_*, 1 = BATT2_*, ...). An FC with several monitors streams all
 # of them; mixing them makes the Hub's gauge jump between instances.
 FC_BATTERY_ID = CONFIG.get('FC_BATTERY_ID', '0')
+# Raw MAVLink identity used to read BATTERY_STATUS through the router (the pack
+# voltage MAVSDK reports omits cells 11-14, see BatteryStatusListener).
+TELEMETRY_RAW_SYSID = CONFIG.get('TELEMETRY_RAW_SYSID', '250')
+
+
+# ── Pack voltage from BATTERY_STATUS ──────────────────────────────────────────
+#
+# ArduPilot sends up to 14 cell voltages: ten in BATTERY_STATUS.voltages and
+# cells 11-14 in the voltages_ext extension. MAVSDK adds up only the first ten,
+# so a 14S pack at 3.72 V/cell reads 37.2 V instead of 52.1 V. This reader takes
+# the frames the MAVLink router fans out and sums every reported cell.
+
+MSG_HEARTBEAT, MSG_BATTERY_STATUS = 0, 147
+_CRC_EXTRA = {MSG_HEARTBEAT: 50}
+PACK_VOLTAGE_MAX_AGE_S = 5.0
+
+
+def _x25(data, crc=0xFFFF):
+    for b in data:
+        t = b ^ (crc & 0xFF)
+        t = (t ^ (t << 4)) & 0xFF
+        crc = ((crc >> 8) ^ (t << 8) ^ (t << 3) ^ (t >> 4)) & 0xFFFF
+    return crc
+
+
+def mavlink2_heartbeat(sysid, seq=0, compid=191):
+    """HEARTBEAT from an onboard controller (keeps this reader a router client)."""
+    payload = struct.pack('<IBBBBB', 0, 18, 8, 0, 4, 3)   # MAV_TYPE_ONBOARD_CONTROLLER, AUTOPILOT_INVALID, ACTIVE
+    header = bytes([len(payload), 0, 0, seq & 0xFF, sysid, compid, 0, 0, 0])
+    crc = _x25(bytes([_CRC_EXTRA[MSG_HEARTBEAT]]), _x25(header + payload))
+    return b'\xFD' + header + payload + struct.pack('<H', crc)
+
+
+def mavlink_frames(datagram):
+    """(msgid, payload) for each MAVLink 1/2 frame in a datagram."""
+    out, i = [], 0
+    while i < len(datagram):
+        if datagram[i] == 0xFD and i + 10 <= len(datagram):
+            plen = datagram[i + 1]
+            msgid = datagram[i + 7] | datagram[i + 8] << 8 | datagram[i + 9] << 16
+            out.append((msgid, datagram[i + 10:i + 10 + plen]))
+            i += 12 + plen + (13 if datagram[i + 2] & 1 else 0)
+        elif datagram[i] == 0xFE and i + 6 <= len(datagram):
+            plen = datagram[i + 1]
+            out.append((datagram[i + 5], datagram[i + 6:i + 6 + plen]))
+            i += 8 + plen
+        else:
+            i += 1
+    return out
+
+
+def battery_status_pack_voltage(payload):
+    """(battery id, pack volts or None) from a BATTERY_STATUS payload.
+
+    voltages[10] (mV, UINT16_MAX = not reported; with no cell data ArduPilot
+    puts the pack total in the first entries) plus voltages_ext[4] (mV, 0 = not
+    used). MAVLink 2 trims trailing zero bytes, so pad before unpacking."""
+    p = bytes(payload).ljust(54, b'\x00')
+    cells = struct.unpack_from('<10H', p, 10)
+    ext = struct.unpack_from('<4H', p, 41)
+    millivolts = sum(c for c in cells if c != 0xFFFF) + sum(c for c in ext if c not in (0, 0xFFFF))
+    return p[32], (millivolts / 1000.0 if millivolts else None)
+
+
+def router_udp_address(mavlink_url):
+    """(host, port) when the MAVLink URL is the local router (udpout://127.0.0.1:P)."""
+    try:
+        parts = urlsplit(mavlink_url or '')
+    except ValueError:
+        return None
+    if parts.scheme != 'udpout' or parts.hostname not in ('127.0.0.1', 'localhost') or not parts.port:
+        return None
+    return ('127.0.0.1', parts.port)
+
+
+class BatteryStatusListener:
+    """Background reader of BATTERY_STATUS pack voltages via the MAVLink router."""
+
+    def __init__(self, router, sysid, logger):
+        self.router = router
+        self.sysid = sysid
+        self.logger = logger
+        self.lock = threading.Lock()
+        self.latest = {}          # battery id -> (volts, monotonic time)
+        self.stop_event = threading.Event()
+        self.thread = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self._run, name='battery-status', daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+
+    def pack_voltage(self, battery_id, max_age=PACK_VOLTAGE_MAX_AGE_S):
+        with self.lock:
+            entry = self.latest.get(battery_id)
+        if entry and time.monotonic() - entry[1] <= max_age:
+            return entry[0]
+        return None
+
+    def feed(self, datagram):
+        for msgid, payload in mavlink_frames(datagram):
+            if msgid != MSG_BATTERY_STATUS:
+                continue
+            battery_id, volts = battery_status_pack_voltage(payload)
+            if volts is not None:
+                with self.lock:
+                    self.latest[battery_id] = (volts, time.monotonic())
+
+    def _run(self):
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind(('127.0.0.1', 0))
+            sock.settimeout(0.5)
+            seq, next_heartbeat = 0, 0.0
+            while not self.stop_event.is_set():
+                now = time.monotonic()
+                if now >= next_heartbeat:
+                    sock.sendto(mavlink2_heartbeat(self.sysid, seq), self.router)
+                    seq, next_heartbeat = seq + 1, now + 1.0
+                try:
+                    data, _ = sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                self.feed(data)
+        except Exception as exc:  # the MAVSDK voltage stays in use
+            self.logger.warning('[MAVLINK] BATTERY_STATUS reader stopped (%s); using MAVSDK pack voltage', type(exc).__name__)
+        finally:
+            if sock is not None:
+                sock.close()
 
 INGEST_PATH = '/api/rest/telemetry/ingest'
 MAX_UPDATE_RATE_HZ = 100.0
@@ -269,6 +402,15 @@ class TelemetryForwarder:
         except ValueError:
             raise ValueError('FC_BATTERY_ID must be a battery instance number (0, 1, ...)') from None
         self._fc_batteries_seen = set()
+        self.battery_status = None
+        router = router_udp_address(mavlink_url)
+        if router is not None:
+            try:
+                raw_sysid = int(str(TELEMETRY_RAW_SYSID).strip() or 250)
+            except ValueError:
+                raw_sysid = 250
+            self.battery_status = BatteryStatusListener(router, raw_sysid, logging.getLogger(__name__))
+        self._pack_voltage_noted = False
 
         # Telemetry state (thread-safe with locks)
         self.telemetry_lock = threading.Lock()
@@ -664,9 +806,19 @@ class TelemetryForwarder:
                     )
                 if battery_id != self.fc_battery_id:
                     continue
+                voltage_v = battery.voltage_v
+                if self.battery_status is not None:
+                    pack = self.battery_status.pack_voltage(battery_id)
+                    if pack is not None:
+                        if abs(pack - voltage_v) > 0.5 and not self._pack_voltage_noted:
+                            self._pack_voltage_noted = True
+                            self.logger.info(
+                                '[MAVLINK] FC battery %d: pack %.2f V from all BATTERY_STATUS cells '
+                                '(MAVSDK reports %.2f V from the first ten)', battery_id, pack, voltage_v)
+                        voltage_v = pack
                 with self.telemetry_lock:
                     self.telemetry_data['battery_fc'] = {
-                        'voltage_v': battery.voltage_v,
+                        'voltage_v': voltage_v,
                         'remaining_percent': battery.remaining_percent,
                         'timestamp': datetime.now().isoformat(),
                     }
@@ -674,7 +826,7 @@ class TelemetryForwarder:
                 if self.debug:
                     self.logger.debug(
                         '[MAVLINK] Battery (FC): %.2fV, %.1f%%',
-                        battery.voltage_v,
+                        voltage_v,
                         battery.remaining_percent,
                     )
         except asyncio.CancelledError:
@@ -988,6 +1140,8 @@ class TelemetryForwarder:
         final_status = None
 
         try:
+            if self.battery_status is not None:
+                self.battery_status.start()
             for _, worker in workers:
                 worker.start()
             if not self.uavcan_thread:
@@ -1042,6 +1196,8 @@ class TelemetryForwarder:
     def stop(self):
         """Stop workers gracefully, including cancellation/gather of async worker tasks."""
         self.stop_event.set()
+        if self.battery_status is not None:
+            self.battery_status.stop()
         self._cancel_async_workers()
 
         current_thread = threading.current_thread()

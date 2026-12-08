@@ -3,9 +3,8 @@ import { useState } from "react";
 const HUB_TITLE = "Quiver Hub";
 const HUB_SUBTITLE = "UAV Data Pipeline Platform";
 const QUIVER_LOGO = "/quiver-logo.png";
-import { Radio, Gauge, Package, Sparkles, Settings, Camera, ScrollText, Map, BarChart3 } from "lucide-react";
+import { Gauge, Package, Sparkles, Settings, Camera, ScrollText, Map, BarChart3 } from "lucide-react";
 import AppSidebar, { App } from "@/components/AppSidebar";
-import LidarApp from "@/components/apps/LidarApp";
 import TelemetryApp from "@/components/apps/TelemetryApp";
 import CameraFeedApp from "@/components/apps/CameraFeedApp";
 import DroneConfig from "@/pages/DroneConfig";
@@ -18,7 +17,8 @@ import MissionPlannerApp from "@/components/apps/mission/MissionPlannerApp";
 import { trpc } from "@/lib/trpc";
 
 export default function Home() {
-  const [activeAppId, setActiveAppId] = useState<string>("lidar");
+  // null until the user picks an app: then the first app on the bar is shown.
+  const [selectedAppId, setActiveAppId] = useState<string | null>(null);
   const [showAppStore, setShowAppStore] = useState(false);
   const [showAppManagement, setShowAppManagement] = useState(false);
   const [editingAppId, setEditingAppId] = useState<string | null>(null);
@@ -37,16 +37,6 @@ export default function Home() {
 
   // Get list of installed app IDs
   const installedAppIds = new Set((installedApps || []).map(app => app.appId));
-
-  // Core apps that are always visible (not uninstallable)
-  const coreApps: App[] = [
-    {
-      id: "lidar",
-      name: "RPLidar Terrain Mapping",
-      icon: Radio,
-      enabled: true,
-    },
-  ];
 
   // Bottom-pinned apps (shown just above the + button)
   const bottomApps: App[] = [
@@ -78,8 +68,10 @@ export default function Home() {
       enabled: true,
     }));
 
-  // Combine all apps: core + installed built-in + installed custom
-  const apps: App[] = [...coreApps, ...installedBuiltInApps, ...installedCustomApps];
+  // Every app on the bar is installed from the App Store (RPLidar Terrain
+  // Mapping is now an example custom app there, not a fixed entry).
+  const apps: App[] = [...installedBuiltInApps, ...installedCustomApps];
+  const activeAppId = selectedAppId ?? apps[0]?.id ?? "drone-config";
 
   const handleAddApp = () => {
     setShowAppStore(true);
@@ -119,8 +111,6 @@ export default function Home() {
     }
 
     switch (activeAppId) {
-      case "lidar":
-        return <LidarApp />;
       case "camera":
         return <CameraFeedApp />;
       case "telemetry":

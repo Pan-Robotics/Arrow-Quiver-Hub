@@ -62,11 +62,58 @@ describe("fc_tool.py command line", () => {
   it("lists its commands and rejects malformed input before touching the FC", () => {
     const help = runPython("", ["--help"]);
     expect(help.status).toBe(0);
-    for (const command of ["backup", "set", "restore", "prearm", "reboot", "upload-script", "basic-id"]) {
+    for (const command of ["backup", "set", "restore", "prearm", "reboot", "upload-script", "basic-id", "bench-start", "bench-end"]) {
       expect(help.stdout).toContain(command);
     }
     const bad = runPython("", ["basic-id", "two", "1", "X"]);
     expect(bad.status).toBe(2);
     expect(bad.stderr).toContain("invalid int value");
+  });
+});
+
+describe("fc_tool.py bench session (props-off hover learning)", () => {
+  it("pauses hover learning, then restores the learned hover thrust and the learn setting", () => {
+    const result = runPython(`
+import asyncio, json, tempfile, types
+from pathlib import Path
+import fc_tool
+
+class Param:
+    def __init__(self, values): self.values = values
+    async def get_param_int(self, name):
+        if isinstance(self.values[name], float): raise TypeError('float param')
+        return self.values[name]
+    async def get_param_float(self, name): return float(self.values[name])
+    async def set_param_int(self, name, value): self.values[name] = int(value)
+    async def set_param_float(self, name, value): self.values[name] = float(value)
+
+class Telemetry:
+    def armed(self):
+        async def gen():
+            yield False
+        return gen()
+
+fc = {'MOT_HOVER_LEARN': 2, 'MOT_THST_HOVER': 0.29}
+drone = types.SimpleNamespace(param=Param(fc), telemetry=Telemetry())
+session = Path(tempfile.mkdtemp()) / 'bench-session.json'
+
+async def main():
+    await fc_tool.cmd_bench_start(drone, session)
+    print(json.dumps([fc['MOT_HOVER_LEARN'], json.loads(session.read_text())['params']]))
+    try:
+        await fc_tool.cmd_bench_start(drone, session)
+    except SystemExit as exc:
+        print('second start refused:', 'already open' in str(exc))
+    fc['MOT_THST_HOVER'] = 0.6875          # what a props-off run learned on Quiver-HOU
+    await fc_tool.cmd_bench_end(drone, session)
+    print(json.dumps([fc['MOT_HOVER_LEARN'], fc['MOT_THST_HOVER'], session.exists()]))
+asyncio.run(main())
+`);
+    expect(result.status, result.stderr).toBe(0);
+    const lines = result.stdout.trim().split(/\r?\n/);
+    expect(lines).toContain('[0, {"MOT_HOVER_LEARN": 2, "MOT_THST_HOVER": 0.29}]');
+    expect(lines).toContain("second start refused: True");
+    expect(lines).toContain("MOT_THST_HOVER drifted during the session: 0.29 -> 0.6875; restoring");
+    expect(lines.at(-1)).toBe("[2, 0.29, false]");
   });
 });

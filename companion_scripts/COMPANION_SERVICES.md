@@ -218,13 +218,21 @@ The FC usually offers fewer MAVLink endpoints than the companion needs (telemetr
 ```dotenv
 MAVLINK_ROUTER_UPSTREAM=tcp://192.168.144.51:5760    # or serial:///dev/ttyAMA0:921600
 MAVLINK_ROUTER_LISTEN=127.0.0.1:14550
+MAVLINK_ROUTER_TCP_SERVER=auto:5760                   # ground stations (Mission Planner) connect here
 ```
 
 The installer takes the upstream from the existing FC link when it is blank, then points `FC_CONNECTION`, `MAVLINK_URL` and `MISSION_FC_CONNECTION` at `udpout://127.0.0.1:14550` and restarts the running services.
 
 - Every frame from the FC goes to every connected service, except replies addressed to one system: command acks, mission protocol and MAVLink FTP go only to the service that asked. MAVLink 1 acks carry no target, so they go to the oldest service still waiting on that command.
 - Each service runs its own `mavsdk_server` with its own gRPC port and MAVLink system ID: telemetry 50051/245, logs-ota 50052/246, mission 50053/247 (`<SERVICE>_MAVSDK_PORT`, `<SERVICE>_MAVSDK_SYSID`). Sharing a gRPC port would silently split one service's calls across two servers.
+- **Ground stations over TCP.** The FC's network port serves only one client beside the router, so Mission Planner can't connect to `FC_IP:5760` while the router runs. Connect it over TCP to the Pi's own address on the drone subnet, port 5760, instead.
+  - The router serves that port alongside the services. The ground station receives every FC frame plus the replies addressed to its own system ID, and everything it sends goes to the FC.
+  - `MAVLINK_ROUTER_TCP_SERVER=auto:5760` (the default) binds only the Pi's address on the FC's subnet, never Wi-Fi or the tailnet. The router retries until that interface is up.
+  - Set `HOST:PORT` to bind an explicit address (`0.0.0.0:5760` for every interface), or `off` to disable it. Auto mode needs a TCP FC link.
 - `MAVLINK_ROUTER_LISTEN=0.0.0.0:14550` also serves a ground station on the drone subnet (connect it as a UDP client to the Pi).
+- The telemetry forwarder also reads `BATTERY_STATUS` from the router (system ID 250, `TELEMETRY_RAW_SYSID`).
+  - ArduPilot reports cells 11 to 14 of a large pack in `voltages_ext`, but MAVSDK adds up only the first ten cells.
+  - The forwarder therefore reports the sum of every cell. A 14S pack reads 52.1 V instead of 37.2 V.
 
 ```bash
 sudo journalctl -u mavlink-router -f    # STATUS line every minute: FC up/down, clients, systems, frames
@@ -244,7 +252,14 @@ python3 fc_tool.py restore ~/fc-param-backups/<file>.json AUTO_OPTIONS
 python3 fc_tool.py reboot                              # e.g. after NET_Pn_* changes
 python3 fc_tool.py upload-script net_webserver_put.lua # copy to /APM/scripts, verify CRC, restart scripting
 python3 fc_tool.py scripts                             # list /APM/scripts
+python3 fc_tool.py bench-start                         # before props-off arming: save MOT_THST_HOVER, set MOT_HOVER_LEARN=0
+python3 fc_tool.py bench-end                           # afterwards: restore both, report any hover-thrust drift
 ```
+
+**Props-off sessions and hover learning.** With `MOT_HOVER_LEARN=2`, arming with the props off makes the FC learn a hover throttle at its ceiling and save it. On Quiver-HOU it saved 0.6875, against a flight value near 0.29.
+- Run `bench-start` before the session. It saves the session state to `~/fc-param-backups/bench-session.json` and pauses hover learning.
+- Run `bench-end` afterwards. It restores both parameters and reports any drift.
+- Before the next flight, also clear any mission, fence or rally points left from the bench session.
 
 `net_webserver_put.lua` (in this folder) is the FC web server that Logs & OTA downloads logs from; install it with `upload-script`. Fences, rally points, MAVLink FTP and the Remote ID BasicID need MAVLink 2 on the FC port.
 

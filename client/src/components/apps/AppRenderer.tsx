@@ -56,7 +56,7 @@ interface LegacyStreamConfig {
 
 /**
  * Canvas widget with 2D/3D render mode toggle.
- * Matches the RPLidar LidarApp visualization approach.
+ * Used by the RPLidar Terrain Mapping example app (server/exampleApps.ts).
  */
 function CanvasWidget({
   widget,
@@ -69,18 +69,27 @@ function CanvasWidget({
 }) {
   const [renderMode, setRenderMode] = useState<'2d' | '3d'>('2d');
 
-  // Parse point data - handle both string and array inputs
+  // Parse point data - handle both string and array inputs. Raw RPLidar scans
+  // ({angle, distance, quality, x, y}) are 2D: z is 0, quality is the intensity,
+  // and zero-distance returns are misses, not points at the origin.
   const parsedPoints = useMemo(() => {
-    if (!value) return [];
-    if (typeof value === 'string') {
+    let raw: unknown = value;
+    if (!raw) return [];
+    if (typeof raw === 'string') {
       try {
-        return JSON.parse(value);
+        raw = JSON.parse(raw);
       } catch {
         return [];
       }
     }
-    if (Array.isArray(value)) return value;
-    return [];
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((p: any) => p && typeof p.x === 'number' && typeof p.y === 'number' && p.distance !== 0)
+      .map((p: any) => ({
+        ...p,
+        z: typeof p.z === 'number' ? p.z : 0,
+        intensity: typeof p.intensity === 'number' ? p.intensity : p.quality,
+      }));
   }, [value]);
 
   return (

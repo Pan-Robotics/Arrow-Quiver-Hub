@@ -31,32 +31,6 @@ describe("Drone selector in built-in apps", () => {
     });
   });
 
-  describe("LidarApp", () => {
-    const source = readComponent("LidarApp.tsx");
-
-    it("imports Select components from shadcn/ui", () => {
-      expect(source).toContain("Select");
-      expect(source).toContain("SelectTrigger");
-      expect(source).toContain("SelectContent");
-      expect(source).toContain("SelectItem");
-      expect(source).toContain("SelectValue");
-    });
-
-    it("uses the shared useDroneSelection hook with appId", () => {
-      expect(source).toContain('useDroneSelection("lidar")');
-    });
-
-    it("has selectedDrone state", () => {
-      expect(source).toContain("selectedDrone");
-      expect(source).toContain("setSelectedDrone");
-    });
-
-    it("renders a drone selector dropdown", () => {
-      expect(source).toContain("Select drone");
-      expect(source).toContain("onValueChange={setSelectedDrone}");
-    });
-  });
-
   describe("TelemetryApp", () => {
     const source = readComponent("TelemetryApp.tsx");
 
@@ -150,8 +124,9 @@ describe("Drone selector in built-in apps", () => {
       expect(homeSource).not.toContain("CameraFeedApp droneId");
     });
 
-    it("does NOT pass droneId prop to LidarApp", () => {
-      expect(homeSource).not.toContain("LidarApp droneId");
+    it("has no fixed RPLidar app (it is an installable example custom app)", () => {
+      expect(homeSource).not.toContain("LidarApp");
+      expect(homeSource).not.toContain('"lidar"');
     });
 
     it("renders TelemetryApp without props", () => {
@@ -160,10 +135,6 @@ describe("Drone selector in built-in apps", () => {
 
     it("renders CameraFeedApp without props", () => {
       expect(homeSource).toContain("<CameraFeedApp />");
-    });
-
-    it("renders LidarApp without props", () => {
-      expect(homeSource).toContain("<LidarApp />");
     });
   });
 });
