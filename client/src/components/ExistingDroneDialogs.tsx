@@ -155,7 +155,7 @@ export function AddExistingDroneDialog({ open, onOpenChange, onAdded }: {
           <TabsContent value="share" className="space-y-2 pt-2">
             <Label>Share code</Label>
             <Textarea rows={4} value={shareCode} onChange={e => setShareCode(e.target.value)}
-                      placeholder="quiver-drone:1:…  (Share Drone on a Hub that already has it)" className="font-mono text-xs" />
+                      placeholder="quiver-drone:1:…  (Share Drone on a Hub that already has it)" className="font-mono text-xs field-sizing-fixed break-all" />
           </TabsContent>
 
           <TabsContent value="manual" className="space-y-3 pt-2">
@@ -217,8 +217,8 @@ export function ShareDroneDialog({ open, onOpenChange, droneId }: {
         {share.isLoading && <p className="text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Preparing…</p>}
         {share.isError && <p className="text-sm text-destructive">{share.error.message}</p>}
         {share.data && (
-          <div className="space-y-3">
-            <Textarea readOnly rows={4} value={share.data.code} className="font-mono text-xs" onFocus={e => e.currentTarget.select()} />
+          <div className="space-y-3 min-w-0">
+            <Textarea readOnly rows={4} value={share.data.code} className="font-mono text-xs field-sizing-fixed break-all resize-none" onFocus={e => e.currentTarget.select()} />
             <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
               <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
               <span>
@@ -226,7 +226,7 @@ export function ShareDroneDialog({ open, onOpenChange, droneId }: {
                 request its control lease. Send it only to operators you trust, over a private channel.
               </span>
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground break-all">
               Drone {share.data.droneId} at {share.data.host}:{share.data.port}
             </p>
           </div>
