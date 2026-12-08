@@ -4,6 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { 
+  ArrowLeft,
   Sparkles, 
   Trash2, 
   Edit, 
@@ -506,11 +507,19 @@ export default function AppManagement({ onGoToStore, onEditApp }: AppManagementP
 
   return (
     <div className="container mx-auto py-8">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold mb-2">App Management</h1>
-        <p className="text-muted-foreground">
-          Manage your installed apps, view configurations, and export for deployment
-        </p>
+      <div className="mb-8 flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold mb-2">App Management</h1>
+          <p className="text-muted-foreground">
+            Manage your installed apps, view configurations, and export for deployment
+          </p>
+        </div>
+        {onGoToStore && (
+          <Button variant="outline" onClick={onGoToStore} className="shrink-0">
+            <ArrowLeft className="mr-2" size={16} />
+            Back to App Store
+          </Button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
